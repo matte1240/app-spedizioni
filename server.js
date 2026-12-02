@@ -815,14 +815,34 @@ const MIME = {
   ".ico": "image/x-icon",
 };
 
+/** Impronta del contenuto di un file dell'app, per gli indirizzi versionati. */
+function impronta(nome) {
+  try {
+    return crypto.createHash("sha1").update(fs.readFileSync(path.join(APP_DIR, nome))).digest("hex").slice(0, 10);
+  } catch {
+    return "0";
+  }
+}
+
+/** Nelle pagine, script e fogli di stile diventano `app.js?v=<impronta>`: dopo un
+    aggiornamento l'indirizzo cambia, e nessuna cache (browser o proxy davanti al
+    server) può più servire la versione vecchia insieme alla pagina nuova. */
+const versiona = (html) =>
+  html.replace(/(src|href)="([\w.-]+\.(?:js|css))"/g, (_, attr, nome) => `${attr}="${nome}?v=${impronta(nome)}"`);
+
 function servi(res, urlPath) {
   const rel = urlPath === "/" ? "index.html" : decodeURIComponent(urlPath).replace(/^\/+/, "");
   const file = path.resolve(APP_DIR, rel);
   if (!file.startsWith(APP_DIR + path.sep)) return json(res, 403, { errore: "vietato" });
   fs.readFile(file, (err, buf) => {
     if (err) return json(res, 404, { errore: "non trovato" });
-    res.writeHead(200, { "content-type": MIME[path.extname(file)] || "application/octet-stream" });
-    res.end(buf);
+    const html = path.extname(file) === ".html";
+    res.writeHead(200, {
+      "content-type": MIME[path.extname(file)] || "application/octet-stream",
+      // Si può tenere una copia, ma va riconvalidata a ogni richiesta.
+      "cache-control": "no-cache",
+    });
+    res.end(html ? versiona(buf.toString("utf8")) : buf);
   });
 }
 
