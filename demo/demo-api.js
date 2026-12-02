@@ -119,6 +119,7 @@
         numero: b.numero,
         giorno: b.giorno,
         vettore: b.vettore,
+        mittente: b.mittente,
         creatoAt: b.creatoAt,
         spedizioni: righe.length,
         colli: righe.reduce((n, r) => n + r.colli, 0),
@@ -143,10 +144,13 @@
     const conteggi = new Map();
     for (const s of db.spedizioni) {
       const giorno = giornoLocale(s.data);
-      const g = conteggi.get(giorno) || { giorno, spedizioni: 0, colli: 0, liberi: 0 };
+      const g = conteggi.get(giorno) || { giorno, spedizioni: 0, colli: 0, liberi: 0, sedi: {} };
       g.spedizioni++;
       g.colli += s.colli;
       if (!s.bordero) g.liberi++;
+      const f = (g.sedi[s.mittente] = g.sedi[s.mittente] || { spedizioni: 0, liberi: 0 });
+      f.spedizioni++;
+      if (!s.bordero) f.liberi++;
       conteggi.set(giorno, g);
     }
     return [...conteggi.values()].sort((a, b) => b.giorno.localeCompare(a.giorno)).slice(0, limite);
@@ -258,6 +262,27 @@
       .every((p) => testo.includes(p));
   }
 
+  function clienteValido(b) {
+    const testo = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+    const c = {
+      codice: testo(b.codice, 40),
+      ragione_sociale: testo(b.ragione_sociale, 160),
+      indirizzo: testo(b.indirizzo, 200),
+      cap_citta: testo(b.cap_citta, 120),
+      piva: testo(b.piva, 40),
+    };
+    if (!c.ragione_sociale) throw new Error("Manca la ragione sociale");
+    return c;
+  }
+
+  function datiAnagrafica(q) {
+    const parole = String(q || "").trim().toLowerCase();
+    const trovati = db.clienti
+      .filter((c) => corrisponde(parole, [c.ragione_sociale, c.indirizzo, c.cap_citta, c.codice, c.piva]))
+      .sort((a, b) => a.ragione_sociale.localeCompare(b.ragione_sociale, "it"));
+    return { clienti: trovati.slice(0, 300), totaleClienti: db.clienti.length, limite: 300 };
+  }
+
   function ritiroValido(b) {
     const testo = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
     const data = String(b.data || "").trim();
@@ -342,10 +367,14 @@
     if (rotta === "/api/spedizioni" && metodo === "GET") {
       const giorno = new URLSearchParams(query || "").get("giorno") || giornoLocale(new Date().toISOString());
       const vettore = new URLSearchParams(query || "").get("vettore") || "";
+      const mittente = new URLSearchParams(query || "").get("mittente") || "";
       return {
         giorno,
         spedizioni: db.spedizioni
-          .filter((s) => giornoLocale(s.data) === giorno && (!vettore || s.vettore === vettore))
+          .filter(
+            (s) =>
+              giornoLocale(s.data) === giorno && (!vettore || s.vettore === vettore) && (!mittente || s.mittente === mittente)
+          )
           .slice()
           .reverse(),
       };
@@ -372,6 +401,8 @@
           throw new Error("La spedizione " + r.codice + " non è della giornata del borderò.");
         if (r.vettore !== b.vettore)
           throw new Error("La spedizione " + r.codice + " è di un altro vettore (" + r.vettore + ").");
+        if (r.mittente !== b.mittente)
+          throw new Error("La spedizione " + r.codice + " parte da " + r.mittente + ", non da " + b.mittente + ".");
       }
       righe.forEach((r) => (r.bordero = numero));
       salva();
@@ -382,6 +413,9 @@
       const codici = (corpo.codici || []).map(String);
       const righe = db.spedizioni.filter((s) => codici.includes(s.codice) && !s.bordero);
       if (!righe.length) throw new Error("nessuna spedizione da inserire");
+      // Un borderò è di una sola filiale, come sul server.
+      const altra = righe.find((r) => r.mittente !== String(corpo.mittente));
+      if (altra) throw new Error("La spedizione " + altra.codice + " parte da " + altra.mittente + ", non da " + corpo.mittente + ".");
       const anno = new Date().getFullYear();
       const seq = (db.contatoreBordero[anno] || 0) + 1;
       db.contatoreBordero[anno] = seq;
@@ -391,7 +425,7 @@
         creatoAt: new Date().toISOString(),
         giorno: String(corpo.giorno || giornoLocale(new Date().toISOString())),
         vettore: String(corpo.vettore),
-        mittente: righe[0].mittente || String(corpo.mittente),
+        mittente: String(corpo.mittente),
       });
       righe.forEach((r) => (r.bordero = numero));
       salva();
@@ -559,6 +593,28 @@
       }
       salva();
       return { ok: true };
+    }
+
+    /* — anagrafica: ricerca e modifica delle righe — */
+    if (rotta === "/api/anagrafica" && metodo === "GET") return datiAnagrafica(q);
+
+    if (rotta === "/api/anagrafica" && metodo === "POST") {
+      const c = clienteValido(corpo);
+      const id = db.clienti.reduce((n, x) => Math.max(n, x.id), 0) + 1;
+      db.clienti = db.clienti.concat({ id, ...c });
+      salva();
+      return { id, ...datiAnagrafica(corpo.q) };
+    }
+
+    if (rotta.startsWith("/api/anagrafica/") && (metodo === "PUT" || metodo === "DELETE")) {
+      const id = Number(rotta.slice("/api/anagrafica/".length));
+      const i = db.clienti.findIndex((x) => x.id === id);
+      if (i === -1) throw new Error("indirizzo inesistente");
+      db.clienti = db.clienti.slice();
+      if (metodo === "DELETE") db.clienti.splice(i, 1);
+      else db.clienti[i] = { id, ...clienteValido(corpo) };
+      salva();
+      return datiAnagrafica(metodo === "DELETE" ? q : corpo.q);
     }
 
     /* — ricerca e ritiri, come sul server — */

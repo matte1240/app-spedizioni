@@ -63,6 +63,10 @@ Entra, cambia la password dalla schermata Utenti e cancella il file. Con `ADMIN_
 il nome del primo utente. Le due variabili contano solo alla creazione del database: dopo, le
 password si gestiscono dalla schermata Utenti.
 
+Ogni utente ha la **sua sede di partenza proposta**: quella scelta nel modulo Nuova etichetta resta
+salvata sul server per chi l'ha scelta (non nei cookie, quindi vale anche da un altro PC) e non cambia
+quella dei colleghi. La prima volta si parte dalla prima sede dell'elenco.
+
 Non ci sono ruoli né permessi: chi entra vede e fa tutto. La schermata **Utenti** serve solo a dire
 chi può entrare — si aggiungono utenti, si cambia nome e password, si eliminano (l'ultimo rimasto
 no, altrimenti nessuno potrebbe più entrare).
@@ -101,8 +105,12 @@ node demo/build.mjs [percorso/anagrafica.csv]
   i pulsanti restano spenti) e finisce in etichetta sotto il codice; anche il **peso in kg è
   obbligatorio** (accetta la virgola: serve al calcolo dei costi) e compare in etichetta accanto al
   numero di collo.
-- **Borderò** — la distinta per l'autista: scegli vettore e giornata, spunta le spedizioni create e
-  stampa. La giornata si sceglie dal menu dei giorni che hanno spedizioni (con quante e quante sono
+- **Borderò** — la distinta per l'autista: scegli **filiale**, vettore e giornata, spunta le spedizioni
+  create e stampa. **Ogni borderò è di una sola filiale** (la sede di partenza delle spedizioni):
+  l'elenco mostra solo le spedizioni partite da quella sede, i conteggi del menu delle giornate sono
+  della filiale scelta, il server rifiuta di mettere nello stesso borderò spedizioni di sedi diverse
+  (anche aggiungendole dopo), e il documento porta la filiale in evidenza sotto il numero. Nei
+  «Borderò recenti» ogni riga mostra la sua filiale. La giornata si sceglie dal menu dei giorni che hanno spedizioni (con quante e quante sono
   ancora da assegnare), oppure dal campo data accanto per una data qualsiasi. Ogni borderò riceve un
   numero `BO-<anno>-<progressivo>`; il documento riporta DDT e peso di ogni riga, con i totali di
   colli e chilogrammi in fondo; una spedizione già inserita in un borderò non può finire in un
@@ -127,7 +135,11 @@ node demo/build.mjs [percorso/anagrafica.csv]
   [Ritiri presso i fornitori](#ritiri-presso-i-fornitori).
 - **Costi** — per il vettore scelto, il costo di ogni spedizione secondo le sue tariffe, con i
   riepiloghi per fascia di peso e per zona e il totale da confrontare con la sua fattura. Vedi [Costi di spedizione](#costi-di-spedizione).
-- **Anagrafica** — importazione dei destinatari da CSV (incolla il testo oppure apri un file) e i due
+- **Anagrafica** — gli indirizzi di consegna, con una **ricerca** che filtra mentre si scrive (nome,
+  indirizzo, località, codice, P.IVA; fino a 300 righe). Ogni riga si corregge con `Modifica`
+  direttamente nella tabella (Invio salva, Esc annulla) e si può eliminare; `Nuovo indirizzo` ne
+  aggiunge uno a mano. Le spedizioni già registrate non cambiano: tengono l'indirizzo con cui sono
+  state stampate. A fianco: importazione dei destinatari da CSV (incolla il testo oppure apri un file) e i due
   elenchi dell'applicazione, uno per riga: le **sedi di partenza** e i **vettori**. L'ordine delle
   righe è quello dei pulsanti nelle altre schermate; le spedizioni già registrate tengono il vettore
   con cui sono nate, anche se lo togli dall'elenco.
@@ -299,14 +311,18 @@ altrimenti il server.
 | DELETE | `/api/utenti/<id>` | elimina un utente (400 se è l'ultimo rimasto)                  |
 | GET    | `/api/stato`      | anagrafica, sedi, vettori, storico, giornate, prossimo codice  |
 | GET    | `/api/clienti?q=` | ricerca clienti (primi 50 per nome, città, indirizzo, codice) |
-| GET    | `/api/spedizioni` | `?giorno=YYYY-MM-DD&vettore=` — spedizioni di una giornata      |
+| GET    | `/api/spedizioni` | `?giorno=YYYY-MM-DD&vettore=&mittente=` — spedizioni di una giornata (di una filiale) |
 | GET    | `/api/bordero`    | elenco borderò, oppure `?numero=BO-…` per il dettaglio         |
-| POST   | `/api/bordero`    | `{ codici, vettore, giorno }` — crea il borderò e lo numera     |
+| POST   | `/api/bordero`    | `{ codici, vettore, mittente, giorno }` — crea il borderò della filiale e lo numera (409 se una spedizione è di un'altra sede) |
 | POST   | `/api/bordero/<numero>` | `{ codici }` — aggiunge spedizioni a un borderò esistente |
 | POST   | `/api/clienti`    | `{ csv }` — sostituisce l'anagrafica                           |
 | POST   | `/api/sedi`       | `{ sedi }` — elenco delle sedi di partenza                     |
 | POST   | `/api/vettori`    | `{ vettori }` — elenco dei vettori                             |
-| POST   | `/api/mittente`   | `{ mittente }` — memorizza la sede di partenza predefinita     |
+| POST   | `/api/mittente`   | `{ mittente }` — memorizza la sede di partenza proposta a **questo utente** |
+| GET    | `/api/anagrafica` | `?q=` — indirizzi trovati (primi 300) e totale                 |
+| POST   | `/api/anagrafica` | `{ codice, ragione_sociale, indirizzo, cap_citta, piva }` — aggiunge un indirizzo |
+| PUT    | `/api/anagrafica/<id>` | corregge un indirizzo                                     |
+| DELETE | `/api/anagrafica/<id>` | elimina un indirizzo                                      |
 | POST   | `/api/formato`    | `{ formato }` — etichette per foglio A4: 2 o 4                 |
 | POST   | `/api/spedizioni` | registra la spedizione, salva il destinatario in anagrafica e assegna il codice |
 | PUT    | `/api/spedizioni/<codice>` | corregge una spedizione (409 se è già in un borderò) |

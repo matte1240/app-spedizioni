@@ -30,6 +30,7 @@ const stato = {
   oggi: "",
   bGiorno: "",
   bVettore: "",
+  bSede: "", // filiale del borderò: le spedizioni di sedi diverse non si mescolano
   bSpedizioni: [],
   bSel: [],
   bAperto: null,
@@ -49,6 +50,10 @@ const stato = {
   // ritiri presso i fornitori
   rDati: null, // { ritiri, tariffe, oggi } dal server
   rCerca: "",
+  // anagrafica
+  aCerca: "",
+  aDati: null, // { clienti, totaleClienti, limite } dal server
+  aModifica: null, // riga in modifica: { id (null se nuova), codice, ragione_sociale, indirizzo, cap_citta, piva }
   rModulo: null, // ritiro nel modulo (nuovo o in modifica)
   // costi
   cVista: "analisi", // "analisi" o "tariffe"
@@ -123,6 +128,7 @@ function applicaStato(s) {
   if (!stato.bGiorno) stato.bGiorno = stato.oggi;
   if (!stato.vettore || !s.vettori.includes(stato.vettore)) stato.vettore = s.vettori[0] || "";
   if (!stato.bVettore || !s.vettori.includes(stato.bVettore)) stato.bVettore = s.vettori[0] || "";
+  if (!stato.bSede || !s.sedi.includes(stato.bSede)) stato.bSede = s.mittente || s.sedi[0] || "";
   if (!stato.sel) stato.sel = destinatarioVuoto();
   if (s.utente) stato.utente = s.utente;
   if (s.utenti) stato.utenti = s.utenti;
@@ -440,7 +446,9 @@ function opzioniGiornata() {
     giorni.unshift({ giorno: stato.bGiorno, spedizioni: 0, colli: 0, liberi: 0 });
   }
   return giorni
-    .map((g) => {
+    .map((tutte) => {
+      // Si contano solo le spedizioni della filiale scelta.
+      const g = { giorno: tutte.giorno, ...((tutte.sedi && tutte.sedi[stato.bSede]) || { spedizioni: 0, liberi: 0 }) };
       // Il giorno per esteso sta nel campo data accanto: qui l'etichetta resta corta.
       const etichetta = [
         g.giorno === stato.oggi ? "Oggi" : dataItaliana(g.giorno),
@@ -462,7 +470,7 @@ function borderoCorrente() {
     numero: "bozza",
     giorno: stato.bGiorno,
     vettore: stato.bVettore,
-    mittente: (righe[0] && righe[0].mittente) || stato.mittente,
+    mittente: stato.bSede,
     righe,
     colli: righe.reduce((n, r) => n + r.colli, 0),
     peso: righe.reduce((n, r) => n + (Number(r.peso) || 0), 0),
@@ -556,11 +564,11 @@ function htmlPaginaBordero(b, righe, pagina, pagine, primo) {
         <div>
           <div class="label-kicker">Borderò di consegna</div>
           <div class="bordero-numero">${esc(b.numero === "bozza" ? "BOZZA" : b.numero)}</div>
+          <div class="bordero-filiale">Filiale ${esc(b.mittente)}</div>
         </div>
         <div class="bordero-meta">
           <div><span>Vettore</span><strong>${esc(b.vettore)}</strong></div>
           <div><span>Data</span><strong>${esc(dataItaliana(b.giorno))}</strong></div>
-          <div><span>Mittente</span><strong>${esc(b.mittente)}</strong></div>
         </div>
       </div>
       <table class="bordero-table">
@@ -677,7 +685,20 @@ function htmlBordero() {
     <div class="form-col">
       <div>
         <h2 class="page-title">Borderò</h2>
-        <p class="page-sub text-muted">La distinta da consegnare all'autista: scegli vettore e giornata, spunta le spedizioni e stampa.</p>
+        <p class="page-sub text-muted">La distinta da consegnare all'autista: scegli filiale, vettore e giornata, spunta le
+        spedizioni e stampa. Ogni borderò è di una sola filiale.</p>
+      </div>
+
+      <div class="field">
+        <label>Filiale</label>
+        <div class="chips">
+          ${stato.sedi
+            .map(
+              (v) =>
+                `<button class="chip" type="button" aria-pressed="${v === stato.bSede}" data-bsede="${esc(v)}">${esc(v)}</button>`
+            )
+            .join("")}
+        </div>
       </div>
 
       <div class="field">
@@ -717,9 +738,9 @@ function htmlBordero() {
           ${
             stato.bSpedizioni.length
               ? stato.bSpedizioni.map(htmlRigaSpedizione).join("")
-              : `<div class="list-empty text-muted">Nessuna spedizione per ${esc(stato.bVettore)} il ${esc(
-                  dataItaliana(stato.bGiorno)
-                )}.</div>`
+              : `<div class="list-empty text-muted">Nessuna spedizione da ${esc(stato.bSede)} per ${esc(
+                  stato.bVettore
+                )} il ${esc(dataItaliana(stato.bGiorno))}.</div>`
           }
         </div>
       </div>
@@ -769,7 +790,7 @@ function htmlBordero() {
         stato.bordero.length
           ? `<div class="stack-10">
                <h6 class="text-muted" style="margin:0">Borderò recenti</h6>
-               <table class="table">
+               <table class="table bordero-recenti">
                  <tbody>
                    ${stato.bordero
                      .map(
@@ -777,8 +798,10 @@ function htmlBordero() {
                      <tr>
                        <td class="num">${esc(r.numero)}</td>
                        <td class="text-muted">${esc(dataItaliana(r.giorno))}</td>
-                       <td>${esc(r.vettore)}</td>
-                       <td class="text-muted">${r.spedizioni} sped. · ${r.colli} colli</td>
+                       <td><span class="tag ${r.mittente === stato.bSede ? "tag-accent" : "tag-neutral"}">${esc(
+                         r.mittente || "—"
+                       )}</span></td>
+                       <td>${esc(r.vettore)}<div class="text-muted bordero-conta">${r.spedizioni} sped. · ${r.colli} colli</div></td>
                        <td class="cell-right"><button class="btn btn-ghost" type="button" data-apri="${esc(r.numero)}">Apri</button></td>
                      </tr>`
                      )
@@ -922,33 +945,199 @@ function htmlRubrica() {
       <p class="note text-muted">L'ordine è quello dei pulsanti nelle altre schermate. Le spedizioni
       già registrate tengono il vettore con cui sono nate, anche se qui lo togli.</p>
     </div>
+    ${htmlListaAnagrafica()}
+  </div>`;
+}
+
+/* — anagrafica: ricerca e modifica delle righe — */
+
+const CAMPI_ANAGRAFICA = [
+  ["codice", "Codice", "es. 2682"],
+  ["ragione_sociale", "Ragione sociale", "es. Rossi Srl"],
+  ["indirizzo", "Indirizzo", "es. Via Roma 1"],
+  ["cap_citta", "CAP / Città", "es. 33100 Udine-UD"],
+  ["piva", "P.IVA", ""],
+];
+
+/** La riga in modifica (o quella nuova, in cima): campi al posto del testo. */
+function htmlRigaAnagraficaModifica(m) {
+  return `
+    <tr class="riga-attiva">
+      ${CAMPI_ANAGRAFICA.map(
+        ([k, , ph]) =>
+          `<td><input class="input input-cella input-anagrafica" id="a-${k}" value="${esc(m[k])}" placeholder="${esc(ph)}"></td>`
+      ).join("")}
+      <td class="cell-right azioni-riga">
+        <button class="btn btn-ghost" type="button" id="a-salva"${m.ragione_sociale.trim() ? "" : " disabled"}>Salva</button>
+        <button class="btn btn-ghost" type="button" id="a-annulla">Annulla</button>
+        ${m.id ? `<button class="btn btn-ghost btn-elimina" type="button" id="a-elimina">Elimina</button>` : ""}
+      </td>
+    </tr>`;
+}
+
+function htmlListaAnagrafica() {
+  const d = stato.aDati;
+  const m = stato.aModifica;
+  const righe = d ? d.clienti : [];
+  const cercando = !!stato.aCerca.trim();
+  return `
     <div class="rubrica-list">
-      <h6 class="text-muted" style="margin:0">${stato.totaleClienti} indirizzi di consegna in anagrafica</h6>
-      <input class="input" id="cerca-rubrica" placeholder="Cerca…" value="${esc(stato.cerca)}">
+      <div class="row-between">
+        <h6 class="text-muted" style="margin:0">${d ? d.totaleClienti : stato.totaleClienti} indirizzi di consegna in anagrafica</h6>
+        <button class="btn btn-secondary" type="button" id="a-nuovo"${m && !m.id ? " disabled" : ""}>Nuovo indirizzo</button>
+      </div>
+      <div class="cerca-riga">
+        <input class="input" id="cerca-anagrafica" type="search" autocomplete="off" value="${esc(stato.aCerca)}"
+          placeholder="Cerca per nome, indirizzo, località, codice, P.IVA…">
+        <span class="text-muted cerca-conta">${
+          !d
+            ? "caricamento…"
+            : cercando
+            ? `${righe.length >= d.limite ? "primi " + d.limite : righe.length} ${righe.length === 1 ? "trovato" : "trovati"}`
+            : righe.length >= d.limite
+            ? `primi ${d.limite} in ordine alfabetico`
+            : ""
+        }</span>
+      </div>
+      ${nota("anagrafica")}
       ${
-        stato.risultati.length
-          ? `<table class="table">
-        <thead><tr><th>Codice</th><th>Ragione sociale</th><th>Indirizzo</th><th>CAP / Città</th><th></th></tr></thead>
+        righe.length || (m && !m.id)
+          ? `<table class="table costi-table">
+        <thead><tr>${CAMPI_ANAGRAFICA.map(([, t]) => `<th>${esc(t)}</th>`).join("")}<th></th></tr></thead>
         <tbody>
-          ${stato.risultati
-            .map(
-              (c) => `
+          ${m && !m.id ? htmlRigaAnagraficaModifica(m) : ""}
+          ${righe
+            .map((c) =>
+              m && m.id === c.id
+                ? htmlRigaAnagraficaModifica(m)
+                : `
             <tr>
               <td class="num text-muted">${esc(c.codice)}</td>
               <td>${esc(c.ragione_sociale)}</td>
               <td class="text-muted">${esc(c.indirizzo)}</td>
               <td class="text-muted">${esc(c.cap_citta)}</td>
-              <td class="cell-right"><button class="btn btn-ghost" type="button" data-usa="${c.id}">Usa</button></td>
+              <td class="num text-muted">${esc(c.piva || "")}</td>
+              <td class="cell-right azioni-riga">
+                <button class="btn btn-ghost" type="button" data-amodifica="${c.id}">Modifica</button>
+                <button class="btn btn-ghost" type="button" data-usa="${c.id}">Usa</button>
+              </td>
             </tr>`
             )
             .join("")}
         </tbody>
       </table>`
-          : `<p class="empty-state text-muted">Nessun indirizzo.</p>`
+          : `<p class="empty-state text-muted">${d ? (cercando ? "Nessun indirizzo corrisponde alla ricerca." : "Nessun indirizzo.") : ""}</p>`
       }
-    </div>
-  </div>`;
+      <p class="note text-muted">Correggere una riga non cambia le spedizioni già registrate: tengono l'indirizzo con cui
+      sono state stampate.</p>
+    </div>`;
 }
+
+let giroAnagrafica = 0;
+let timerAnagrafica = null;
+
+async function caricaAnagrafica() {
+  const giro = ++giroAnagrafica;
+  try {
+    const d = await api("/api/anagrafica?q=" + encodeURIComponent(stato.aCerca.trim()));
+    if (giro !== giroAnagrafica) return;
+    stato.aDati = d;
+    stato.totaleClienti = d.totaleClienti;
+    if (stato.tab === "rubrica") render();
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+async function salvaAnagrafica() {
+  const m = stato.aModifica;
+  if (!m || !m.ragione_sociale.trim()) return;
+  try {
+    const d = await api(m.id ? "/api/anagrafica/" + m.id : "/api/anagrafica", {
+      method: m.id ? "PUT" : "POST",
+      body: JSON.stringify({ ...m, q: stato.aCerca.trim() }),
+    });
+    stato.aDati = d;
+    stato.totaleClienti = d.totaleClienti;
+    stato.aModifica = null;
+    segnala("anagrafica", m.id ? `«${m.ragione_sociale.trim()}» aggiornato.` : `«${m.ragione_sociale.trim()}» aggiunto.`);
+    ricercaDifferita();
+  } catch (err) {
+    segnala("anagrafica", "Non salvato: " + err.message);
+  }
+  render();
+}
+
+async function eliminaAnagrafica() {
+  const m = stato.aModifica;
+  if (!m || !m.id) return;
+  if (!confirm(`Eliminare dall'anagrafica «${m.ragione_sociale}» — ${m.cap_citta}?`)) return;
+  try {
+    const d = await api("/api/anagrafica/" + m.id + "?q=" + encodeURIComponent(stato.aCerca.trim()), { method: "DELETE" });
+    stato.aDati = d;
+    stato.totaleClienti = d.totaleClienti;
+    stato.aModifica = null;
+    segnala("anagrafica", `«${m.ragione_sociale}» eliminato dall'anagrafica.`);
+    ricercaDifferita();
+  } catch (err) {
+    segnala("anagrafica", "Non eliminato: " + err.message);
+  }
+  render();
+}
+
+view.addEventListener("click", (e) => {
+  if (stato.tab !== "rubrica") return;
+  const t = e.target;
+  if (t.closest("#a-nuovo")) {
+    stato.aModifica = { id: null, codice: "", ragione_sociale: "", indirizzo: "", cap_citta: "", piva: "" };
+    stato.messaggio = null;
+    render();
+    const campo = document.getElementById("a-ragione_sociale");
+    if (campo) campo.focus();
+    return;
+  }
+  const modifica = t.closest("[data-amodifica]");
+  if (modifica) {
+    const c = stato.aDati.clienti.find((x) => x.id === Number(modifica.dataset.amodifica));
+    if (c) stato.aModifica = { piva: "", ...c };
+    stato.messaggio = null;
+    return render();
+  }
+  if (t.closest("#a-salva")) return salvaAnagrafica();
+  if (t.closest("#a-elimina")) return eliminaAnagrafica();
+  if (t.closest("#a-annulla")) {
+    stato.aModifica = null;
+    return render();
+  }
+});
+
+view.addEventListener("input", (e) => {
+  if (stato.tab !== "rubrica") return;
+  const el = e.target;
+  if (el.id === "cerca-anagrafica") {
+    stato.aCerca = el.value;
+    clearTimeout(timerAnagrafica);
+    timerAnagrafica = setTimeout(caricaAnagrafica, ATTESA_RICERCA);
+    return;
+  }
+  if (el.id && el.id.startsWith("a-") && stato.aModifica && el.id.slice(2) in stato.aModifica) {
+    stato.aModifica[el.id.slice(2)] = el.value;
+    const salva = document.getElementById("a-salva");
+    if (salva) salva.disabled = !stato.aModifica.ragione_sociale.trim();
+  }
+});
+
+// Invio salva la riga, Esc la abbandona.
+view.addEventListener("keydown", (e) => {
+  if (stato.tab !== "rubrica" || !stato.aModifica || !e.target.classList.contains("input-anagrafica")) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    salvaAnagrafica();
+  } else if (e.key === "Escape") {
+    stato.aModifica = null;
+    render();
+  }
+});
 
 /** Amministrazione utenti: chi entra nel portale. Tutti hanno gli stessi permessi. */
 function htmlUtenti() {
@@ -1076,6 +1265,7 @@ function vaiA(tab) {
   if (tab === "bordero") caricaGiornata();
   if (tab === "costi") caricaCosti();
   if (tab === "ritiri") caricaRitiri();
+  if (tab === "rubrica") caricaAnagrafica();
   // Con una ricerca attiva si rilegge: nel frattempo le spedizioni possono essere cambiate.
   if (tab === "storico") cercaStorico(true);
 }
@@ -1083,7 +1273,9 @@ function vaiA(tab) {
 async function caricaGiornata() {
   try {
     const r = await api(
-      `/api/spedizioni?giorno=${encodeURIComponent(stato.bGiorno)}&vettore=${encodeURIComponent(stato.bVettore)}`
+      `/api/spedizioni?giorno=${encodeURIComponent(stato.bGiorno)}&vettore=${encodeURIComponent(
+        stato.bVettore
+      )}&mittente=${encodeURIComponent(stato.bSede)}`
     );
     stato.bSpedizioni = r.spedizioni;
     // Con un borderò aperto la spunta parte vuota: si aggiunge solo quello che si sceglie.
@@ -1193,6 +1385,16 @@ view.addEventListener("click", async (e) => {
     return render();
   }
 
+  const bSede = t.closest("[data-bsede]");
+  if (bSede) {
+    stato.bSede = bSede.dataset.bsede;
+    stato.bAperto = null;
+    stato.bNota = null;
+    stato.bVista = "bordero";
+    render();
+    return caricaGiornata();
+  }
+
   const bVettore = t.closest("[data-bvettore]");
   if (bVettore) {
     stato.bVettore = bVettore.dataset.bvettore;
@@ -1247,6 +1449,7 @@ view.addEventListener("click", async (e) => {
       stato.bVista = "bordero";
       stato.bGiorno = b.giorno;
       stato.bVettore = b.vettore;
+      stato.bSede = b.mittente;
       stato.bSpedizioni = b.righe;
       stato.bSel = [];
       render();
@@ -1289,7 +1492,9 @@ view.addEventListener("click", async (e) => {
 
   const usa = t.closest("[data-usa]");
   if (usa) {
-    const scelto = stato.risultati.find((c) => c.id === Number(usa.dataset.usa));
+    const id = Number(usa.dataset.usa);
+    const scelto =
+      ((stato.aDati && stato.aDati.clienti) || []).find((c) => c.id === id) || stato.risultati.find((c) => c.id === id);
     if (scelto) stato.sel = { ...scelto };
     stato.ristampa = null;
     stato.listaRicerca = false;
@@ -1308,6 +1513,8 @@ view.addEventListener("click", async (e) => {
       stato.sel = destinatarioVuoto();
       applicaStato(r.stato);
       stato.csv = "";
+      stato.aModifica = null;
+      caricaAnagrafica();
       segnala("csv", `Importati ${r.importati} clienti.`);
     } catch (err) {
       segnala("csv", "Importazione fallita: " + err.message);
@@ -1347,9 +1554,9 @@ view.addEventListener("input", (e) => {
     render();
     return cercaStorico();
   }
-  if (e.target.id === "cerca" || e.target.id === "cerca-rubrica") {
+  if (e.target.id === "cerca") {
     stato.cerca = e.target.value;
-    if (e.target.id === "cerca") stato.listaRicerca = !!stato.cerca.trim();
+    stato.listaRicerca = !!stato.cerca.trim();
     return ricercaDifferita();
   }
 
@@ -1562,7 +1769,7 @@ async function generaBordero() {
       body: JSON.stringify({
         codici: stato.bSel,
         vettore: stato.bVettore,
-        mittente: stato.mittente,
+        mittente: stato.bSede,
         giorno: stato.bGiorno,
       }),
     });

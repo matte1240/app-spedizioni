@@ -181,6 +181,14 @@ select.input { appearance: none; }
 .bordero-sheet { height: auto; min-height: 297mm; padding: 14mm 14mm 10mm; gap: 5mm; }
 .bordero-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10mm; }
 .bordero-numero { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin-top: 1mm; }
+/* La filiale in evidenza: i borderò di sedi diverse non si devono confondere. */
+.bordero-filiale {
+  display: inline-block; margin-top: 2mm; padding: 1mm 3mm;
+  border: 1.5px solid #17181f; border-radius: 1.5mm;
+  font-size: 14px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+}
+.bordero-recenti td { white-space: nowrap; }
+.bordero-conta { font-size: 12px; }
 .bordero-meta { display: flex; gap: 8mm; text-align: right; }
 .bordero-meta div { display: flex; flex-direction: column; gap: 1mm; }
 .bordero-meta span {
@@ -244,10 +252,10 @@ select.input { appearance: none; }
 /* — rubrica — */
 .rubrica {
   display: grid;
-  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
-  gap: 48px;
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+  gap: 40px;
   padding: 28px 32px 64px;
-  max-width: 1100px;
+  max-width: 1500px;
   align-items: start;
 }
 .rubrica-col { display: flex; flex-direction: column; gap: 16px; }
@@ -255,6 +263,8 @@ select.input { appearance: none; }
 .sedi-input { min-height: 96px; font-size: 13px; }
 .rubrica-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .rubrica-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.rubrica-list .cerca-riga { margin: 0; }
+.input-anagrafica { width: 100%; min-width: 70px; }
 
 @media (max-width: 900px) {
   .nuova, .rubrica { grid-template-columns: minmax(0, 1fr); gap: 32px; }
