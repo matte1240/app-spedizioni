@@ -392,6 +392,97 @@
       return { codice, stato: stato(corpo.q || "") };
     }
 
+    /* — costi: stesse regole del server, in app/costi.js — */
+    const Costi = window.Costi;
+    // Un vettore alla volta: tariffe e gasolio sono salvati per vettore, come sul server.
+    const vettoreCosti = (richiesto) =>
+      richiesto ||
+      (db.vettori.includes(db.vettoreCosti) && db.vettoreCosti) ||
+      db.vettori.find((v) => /^TDE\b/i.test(String(v).trim())) ||
+      db.vettori[0] ||
+      "";
+
+    if (rotta === "/api/costi" && metodo === "GET") {
+      const p = new URLSearchParams(query || "");
+      const anno = p.get("anno") === "tutti" ? "tutti" : Number(p.get("anno")) || new Date().getFullYear();
+      const m = Number(p.get("mese"));
+      const mese = m >= 1 && m <= 12 ? m : "tutti";
+      const vettore = vettoreCosti(p.get("vettore") || "");
+      const tutte = db.spedizioni
+        .filter((s) => s.vettore === vettore)
+        .reverse()
+        .map((s) => ({
+          codice: s.codice,
+          data: giornoLocale(s.data),
+          nome: s.nome,
+          capCitta: s.capCitta,
+          ddt: s.ddt,
+          peso: s.peso,
+          costoFattura: s.costoFattura == null ? null : s.costoFattura,
+          provincia: s.provinciaCosti || "",
+        }));
+      const anni = new Set([new Date().getFullYear()]);
+      tutte.forEach((r) => anni.add(Number(r.data.slice(0, 4))));
+      return {
+        vettore,
+        spedizioni: tutte.filter((r) => Costi.nelPeriodo(r.data, anno, mese)),
+        anni: [...anni].sort((a, b) => b - a),
+        tariffe: (db.tariffe || {})[vettore] || Costi.TARIFFE_DEFAULT,
+        gasolio: (db.gasolio || {})[vettore] || {},
+      };
+    }
+
+    if (rotta === "/api/costi/vettore" && metodo === "POST") {
+      db.vettoreCosti = String(corpo.vettore || "");
+      salva();
+      return { vettore: db.vettoreCosti };
+    }
+
+    if (rotta === "/api/costi/tariffe" && metodo === "POST") {
+      const vettore = String(corpo.vettore || "").trim();
+      if (!vettore) throw new Error("Le tariffe sono di un vettore: manca quale");
+      const tariffe = corpo.ripristina ? Costi.TARIFFE_DEFAULT : Costi.validaTariffe(corpo);
+      db.tariffe = { ...(db.tariffe || {}), [vettore]: tariffe };
+      salva();
+      return { tariffe };
+    }
+
+    if (rotta === "/api/costi/gasolio" && metodo === "POST") {
+      const vettore = String(corpo.vettore || "").trim();
+      const anno = Number(corpo.anno);
+      const mese = Number(corpo.mese);
+      if (!vettore) throw new Error("Il gasolio è di un vettore: manca quale");
+      if (!anno || !(mese >= 1 && mese <= 12)) throw new Error("Il gasolio si indica per un mese preciso");
+      const importo = Costi.numero(corpo.importo);
+      if (importo != null && importo < 0) throw new Error("Importo non valido");
+      db.gasolio = db.gasolio || {};
+      const mesi = db.gasolio[vettore] || {};
+      const chiave = anno + "-" + String(mese).padStart(2, "0");
+      if (importo) mesi[chiave] = Math.round(importo * 100) / 100;
+      else delete mesi[chiave];
+      db.gasolio[vettore] = mesi;
+      salva();
+      return { gasolio: mesi };
+    }
+
+    if (rotta.startsWith("/api/costi/spedizioni/") && metodo === "PUT") {
+      const codice = decodeURIComponent(rotta.slice("/api/costi/spedizioni/".length));
+      const sp = db.spedizioni.find((s) => s.codice === codice);
+      if (!sp) throw new Error("spedizione inesistente");
+      if ("costoFattura" in corpo) {
+        const costo = Costi.numero(corpo.costoFattura);
+        if (costo != null && costo < 0) throw new Error("Costo non valido");
+        sp.costoFattura = costo == null ? null : Math.round(costo * 100) / 100;
+      }
+      if ("provincia" in corpo) {
+        const sigla = String(corpo.provincia || "").trim().toUpperCase();
+        if (sigla && !/^[A-Z]{2}$/.test(sigla)) throw new Error("La provincia è una sigla di due lettere");
+        sp.provinciaCosti = sigla;
+      }
+      salva();
+      return { ok: true };
+    }
+
     throw new Error("endpoint sconosciuto: " + rotta);
   };
 
