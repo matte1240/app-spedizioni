@@ -98,8 +98,9 @@ node demo/build.mjs [percorso/anagrafica.csv]
   [Anagrafica che si scrive da sola](#anagrafica-che-si-scrive-da-sola). `Salva senza stampare` registra la
   spedizione e basta: le etichette si stampano poi tutte insieme dal Borderò, senza sprecare mezzi
   fogli. Il **numero DDT è obbligatorio** (senza,
-  i pulsanti restano spenti) e finisce in etichetta sotto il codice; il **peso in kg è facoltativo**
-  (accetta la virgola) e compare in etichetta accanto al numero di collo.
+  i pulsanti restano spenti) e finisce in etichetta sotto il codice; anche il **peso in kg è
+  obbligatorio** (accetta la virgola: serve al calcolo dei costi) e compare in etichetta accanto al
+  numero di collo.
 - **Borderò** — la distinta per l'autista: scegli vettore e giornata, spunta le spedizioni create e
   stampa. La giornata si sceglie dal menu dei giorni che hanno spedizioni (con quante e quante sono
   ancora da assegnare), oppure dal campo data accanto per una data qualsiasi. Ogni borderò riceve un
@@ -113,12 +114,17 @@ node demo/build.mjs [percorso/anagrafica.csv]
   fila le etichette di tutte le spedizioni scelte, due per foglio, così resta libero al massimo mezzo
   foglio in fondo invece di uno per spedizione con numero di colli dispari. `Stampa etichette` manda
   in stampa quella vista.
-- **Storico** — tutte le spedizioni registrate, con il borderò di appartenenza; `Ristampa` riapre i
+- **Storico** — le spedizioni registrate, con il borderò di appartenenza. La **barra di ricerca** filtra
+  mentre si scrive, senza premere niente, su tutte le spedizioni (non solo le ultime 200): numero DDT,
+  cliente, località, indirizzo, codice, vettore, borderò. Più parole restringono la ricerca
+  (`rossi 5502`). `Ristampa` riapre i
   dati nel modulo mantenendo il codice originale, senza consumare un nuovo numero. `Modifica`
   corregge vettore, sede di partenza, destinatario e colli di una spedizione già stampata (codice e
   data restano quelli originali), `Elimina` la cancella — il codice però non viene riutilizzato. Le
   due azioni restano disponibili finché la spedizione non entra in un borderò: da quel momento sono
   disattivate, perché il documento è già in mano all'autista.
+- **Ritiri** — le richieste di ritiro presso i fornitori; vedi
+  [Ritiri presso i fornitori](#ritiri-presso-i-fornitori).
 - **Costi** — per il vettore scelto, il costo di ogni spedizione secondo le sue tariffe, con i
   riepiloghi per fascia di peso e per zona e il totale da confrontare con la sua fattura. Vedi [Costi di spedizione](#costi-di-spedizione).
 - **Anagrafica** — importazione dei destinatari da CSV (incolla il testo oppure apri un file) e i due
@@ -159,8 +165,10 @@ riapre sull'ultimo scelto; la prima volta su TDE, cioè il vettore il cui nome c
 sono quelle del foglio, in `app/costi.js`, usato sia dall'interfaccia sia dal server:
 
 - **provincia** — la sigla in fondo alla località (`33085 MANIAGO-PN`, `34074 MONFALCONE GO`).
-  Se la sigla manca (`33100 Udine`) si ricava dalle prime due cifre del CAP; si può sempre scrivere a
-  mano nella colonna *Prov.* del dettaglio, come si correggeva la colonna Provincia nel foglio;
+  Se la sigla manca (`33100 Udine`) si ricava dalle prime due cifre del CAP. Quando nemmeno così si
+  trova (`PALAZZOLO DELLO STELLA`), la si scrive a mano nella colonna *Prov.* del dettaglio: viene
+  **salvata nel database per quella località** e vale per tutte le spedizioni e i ritiri verso lì,
+  già registrati e futuri (maiuscole e spazi doppi non contano). Svuotare la casella la dimentica;
 - **zona** — dalla provincia: Friuli (UD PN GO TS) e Veneto (VE PD TV VR VI BL RO). Una provincia che
   non sta in nessuna zona dà «DA DEFINIRE» e nessun costo: la riga finisce fra quelle *da controllare*;
 - **fascia di peso** — 0-10, 11-30, 31-50, 51-100 kg e oltre 100 kg. Una spedizione senza peso cade
@@ -192,9 +200,28 @@ così il foglio A4 resta l'unica cosa nel documento e il browser non impagina fo
 ## Documento di trasporto e peso
 
 Ogni spedizione porta il **numero DDT** (obbligatorio, fino a 40 caratteri) e il **peso in kg**
-(facoltativo: vuoto o 0 vuol dire «non indicato», la virgola va bene). I due campi si correggono
-dallo Storico come il resto della spedizione. I database creati prima di questi campi si aggiornano
-da soli al primo avvio: le spedizioni già registrate restano senza DDT e senza peso.
+(obbligatorio, la virgola va bene): senza uno dei due i pulsanti restano spenti e il server rifiuta
+la spedizione. I due campi si correggono dallo Storico come il resto della spedizione. Le spedizioni
+registrate prima che il peso diventasse obbligatorio possono restarne senza: si ristampano lo
+stesso, ma per correggerle va indicato il peso.
+
+## Ritiri presso i fornitori
+
+La schermata **Ritiri** raccoglie le richieste di ritiro da far fare al vettore presso i fornitori,
+scritte a mano: vettore, data, fornitore, indirizzo, CAP / città, provincia, riferimento (numero
+d'ordine, DDT del fornitore), colli, peso, prezzo netto e note. Ogni ritiro riceve un numero
+`RI-<anno>-<progressivo>`.
+
+- Il **costo** è il **prezzo netto**, se lo si scrive. Altrimenti si calcola **con la stessa formula
+  delle spedizioni**: zona dalla provincia, fascia dal peso, tariffe del vettore. Il modulo mostra il
+  costo mentre si compila; senza prezzo netto e senza una zona riconoscibile chiede la provincia.
+- La provincia scritta in un ritiro, come quella scritta nella schermata Costi, resta in memoria per
+  quella località.
+- Lo **stato** passa da «Da ritirare» a «Ritirato» con un clic nell'elenco; `Modifica` riapre il
+  ritiro nel modulo, `Elimina` lo cancella.
+- La **ricerca** filtra mentre si scrive: fornitore, località, riferimento, numero, vettore, note.
+- I ritiri del vettore entrano nella schermata **Costi**: riga «Ritiri presso fornitori» nel
+  riepilogo per zona e nel **totale fattura** (trasporto + ritiri + gasolio), e in coda al CSV.
 
 ## Stampa delle etichette in blocco
 
@@ -212,7 +239,8 @@ a due per foglio e in 3 a quattro per foglio.
 
 ## Numerazione
 
-`SI-<anno>-<progressivo>` per le spedizioni, `BO-<anno>-<progressivo>` per i borderò: entrambi
+`SI-<anno>-<progressivo>` per le spedizioni, `BO-<anno>-<progressivo>` per i borderò e
+`RI-<anno>-<progressivo>` per i ritiri: tutti
 assegnati dal server dentro una transazione, quindi senza numeri duplicati o saltati. I contatori
 ripartono da 1 a ogni anno solare.
 
@@ -286,7 +314,12 @@ altrimenti il server.
 | POST   | `/api/costi/vettore` | `{ vettore }` — memorizza il vettore su cui si apre la schermata Costi |
 | POST   | `/api/costi/tariffe` | `{ vettore, zone }` — tariffe del vettore; `{ vettore, ripristina: true }` torna a quelle dell'Excel |
 | POST   | `/api/costi/gasolio` | `{ vettore, anno, mese, importo }` — gasolio del mese (vuoto o 0 lo toglie) |
-| PUT    | `/api/costi/spedizioni/<codice>` | `{ costoFattura }` e/o `{ provincia }` — dati per il calcolo dei costi |
+| PUT    | `/api/costi/spedizioni/<codice>` | `{ costoFattura }` e/o `{ provincia }` — costo da fattura; la provincia vale per la località |
+| GET    | `/api/storico`    | `?q=` — spedizioni che contengono le parole cercate (prime 200) |
+| GET    | `/api/ritiri`     | `?q=` — ritiri (ultimi 300 o trovati) e tariffe dei vettori |
+| POST   | `/api/ritiri`     | crea un ritiro e gli assegna il numero `RI-…` |
+| PUT    | `/api/ritiri/<id>` | corregge un ritiro (anche lo stato: `richiesto` / `ritirato`) |
+| DELETE | `/api/ritiri/<id>` | elimina un ritiro |
 | DELETE | `/api/spedizioni/<codice>` | elimina una spedizione (409 se è già in un borderò)  |
 
 Tutte le rotte tranne `/api/login` e `/api/salute` vogliono una sessione valida.

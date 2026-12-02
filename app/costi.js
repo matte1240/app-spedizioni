@@ -80,6 +80,10 @@
     return m ? m[1] : "";
   }
 
+  /** La località come chiave della provincia scritta a mano: maiuscole e spazi non contano.
+      Vuota se la località non c'è (una correzione senza località vale solo per la sua riga). */
+  const chiaveLocalita = (capCitta) => String(capCitta || "").toUpperCase().replace(/\s+/g, " ").trim();
+
   const capDi = (capCitta) => (String(capCitta || "").match(/\b(\d{5})\b/) || [])[1] || "";
 
   const indiceZona = (tariffe, sigla) => tariffe.zone.findIndex((z) => z.province.includes(sigla));
@@ -146,8 +150,9 @@
     };
   }
 
-  /** Il foglio Analisi: riepilogo per fascia, per zona, gasolio e totale fattura. */
-  function riepiloga(righe, tariffe, gasolio) {
+  /** Il foglio Analisi: riepilogo per fascia, per zona, gasolio e totale fattura.
+      `ritiri` è il costo dei ritiri presso i fornitori, che entra solo nel totale fattura. */
+  function riepiloga(righe, tariffe, gasolio, ritiri) {
     const voce = (nome) => ({ nome, spedizioni: 0, kg: 0, costo: 0 });
     const fasce = FASCE.map((f) => voce(f.nome));
     const zone = tariffe.zone.map((z) => voce(z.nome)).concat(voce(DA_DEFINIRE));
@@ -187,6 +192,7 @@
     const zoneOut = zone.map(medie);
     const costoZone = arrotonda(zoneOut.reduce((n, z) => n + z.costo, 0));
     const g = Number(gasolio) || 0;
+    const rit = Number(ritiri) || 0;
 
     return {
       fasce: fasceOut,
@@ -196,7 +202,8 @@
       kg: arrotonda(righe.reduce((n, r) => n + r.peso, 0)),
       costo: costoZone,
       gasolio: arrotonda(g),
-      totaleFattura: arrotonda(costoZone + g),
+      ritiri: arrotonda(rit),
+      totaleFattura: arrotonda(costoZone + rit + g),
       fatturato: arrotonda(fatturato),
       nFatturate,
       scostamento: arrotonda(scostamento),
@@ -291,6 +298,7 @@
     calcolaRiga,
     riepiloga,
     nelPeriodo,
+    chiaveLocalita,
     validaTariffe,
     csv,
   };

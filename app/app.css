@@ -357,6 +357,33 @@ select.input { appearance: none; }
   .costi-riepiloghi { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* — ricerca (storico, ritiri) — */
+.cerca-riga { display: flex; align-items: center; gap: 14px; margin: 0 0 16px; }
+.cerca-riga .input { max-width: 520px; }
+.cerca-conta { font-size: 12px; white-space: nowrap; }
+
+/* — ritiri — */
+.ritiri { padding: 28px 32px 64px; max-width: 1400px; display: flex; flex-direction: column; gap: 24px; }
+.ritiri-griglia {
+  display: grid; grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); gap: 40px; align-items: start;
+}
+.ritiri-modulo { display: flex; flex-direction: column; gap: 14px; }
+.ritiri-lista { min-width: 0; }
+.ritiri-note { min-height: 64px; font-size: 13px; }
+.campi-prov { grid-template-columns: minmax(0, 1fr) 64px; }
+.campi-meta { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.input-prov-modulo { text-transform: uppercase; text-align: center; }
+.input-prov-modulo::placeholder { color: color-mix(in srgb, var(--color-text) 45%, transparent); }
+.ritiro-fornitore { font-weight: 500; }
+.ritiro-sede { font-size: 12px; }
+.chip-stato { font-size: 12px; padding: 3px 10px; white-space: nowrap; }
+.costi-table .riga-attiva td { background: var(--color-accent-900); }
+.costi-avviso-testo { color: #d9b384; }
+
+@media (max-width: 1000px) {
+  .ritiri-griglia { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media print {
   @page { size: A4; margin: 0; }
 
@@ -368,7 +395,7 @@ select.input { appearance: none; }
     height: auto !important;
     display: block !important;
   }
-  .app-nav, .form-col, .preview-head, .storico, .rubrica, .utenti, .costi, .avviso { display: none !important; }
+  .app-nav, .form-col, .preview-head, .storico, .rubrica, .utenti, .costi, .ritiri, .avviso { display: none !important; }
   .nuova, .preview-col, .anteprima-scroll, .print-scale, .print-area {
     display: block !important;
     margin: 0 !important;

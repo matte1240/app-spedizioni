@@ -15,7 +15,7 @@ const stato = {
   listaRicerca: false, // l'elenco compare solo mentre si cerca, e si richiude alla scelta
   colli: 1,
   ddt: "",
-  peso: "", // in kg, facoltativo: vuoto vuol dire «non indicato»
+  peso: "", // in kg, obbligatorio per registrare (le spedizioni vecchie possono non averlo)
   cerca: "",
   csv: "",
   sediTesto: "",
@@ -42,6 +42,14 @@ const stato = {
   utenti: [],
   uNuovo: { utente: "", nome: "", password: "" },
   uModifica: null, // { id, nome, password }
+  // ricerca nello storico: vuota = le ultime spedizioni
+  sCerca: "",
+  sRisultati: null, // spedizioni trovate, null finché non si cerca
+  sAttesa: false, // ricerca partita, risposta non ancora arrivata
+  // ritiri presso i fornitori
+  rDati: null, // { ritiri, tariffe, oggi } dal server
+  rCerca: "",
+  rModulo: null, // ritiro nel modulo (nuovo o in modifica)
   // costi
   cVista: "analisi", // "analisi" o "tariffe"
   cAnno: null, // numero o "tutti"; parte dall'anno corrente
@@ -290,8 +298,10 @@ function htmlNuova() {
   const parziale = stato.risultati.length >= stato.limiteRicerca;
   const d = stato.sel || destinatarioVuoto();
   const aperta = stato.listaRicerca && !!stato.cerca.trim();
-  // Senza ragione sociale o senza DDT non si stampa e non si salva.
-  const completo = !!d.ragione_sociale.trim() && !!stato.ddt.trim();
+  // Senza ragione sociale, DDT o peso non si stampa e non si salva. La ristampa non
+  // registra niente: vale anche per le spedizioni vecchie, nate senza peso.
+  const pesoOk = Number(String(stato.peso).replace(",", ".")) > 0;
+  const completo = !!d.ragione_sociale.trim() && !!stato.ddt.trim() && (pesoOk || !!stato.ristampa);
   return `
   <div class="nuova">
     <div class="form-col">
@@ -332,7 +342,7 @@ function htmlNuova() {
         </div>
         <div class="field">
           <label for="peso">Peso (kg)</label>
-          <input class="input" id="peso" value="${esc(stato.peso)}" inputmode="decimal" placeholder="facoltativo">
+          <input class="input" id="peso" value="${esc(stato.peso)}" inputmode="decimal" placeholder="es. 12,5">
         </div>
       </div>
 
@@ -391,7 +401,7 @@ function htmlNuova() {
     sheets === 1 ? "foglio A4" : "fogli A4"
   }${stato.ristampa ? " · ristampa di " + esc(stato.ristampa.codice) : ""}${
     d.ragione_sociale.trim() && !stato.ddt.trim() ? " · manca il numero DDT" : ""
-  }</p>
+  }${d.ragione_sociale.trim() && !pesoOk && !stato.ristampa ? " · manca il peso" : ""}</p>
         ${
           stato.modifica
             ? `<button class="btn btn-primary btn-block btn-stampa" type="button" id="aggiorna"${
@@ -801,19 +811,39 @@ function htmlRigaSpedizione(s) {
     </label>`;
 }
 
+/** Le spedizioni mostrate nello storico: quelle trovate, oppure le ultime registrate. */
+const righeStorico = () => (stato.sCerca.trim() && stato.sRisultati ? stato.sRisultati : stato.storico);
+
+/** Una spedizione per codice, fra le ultime registrate e quelle trovate cercando. */
+const trovaSpedizione = (codice) =>
+  stato.storico.find((x) => x.codice === codice) || (stato.sRisultati || []).find((x) => x.codice === codice);
+
 function htmlStorico() {
+  const righe = righeStorico();
+  const cercando = !!stato.sCerca.trim();
   return `
   <div class="storico">
     <h2 class="page-title">Storico</h2>
     <p class="page-sub text-muted">Ristampa riapre i dati nel modulo mantenendo il codice originale. Una spedizione si
     può correggere o eliminare finché non entra in un borderò.</p>
+    <div class="cerca-riga">
+      <input class="input" id="cerca-storico" type="search" autocomplete="off" value="${esc(stato.sCerca)}"
+        placeholder="Cerca per DDT, cliente, località, codice, vettore, borderò…">
+      <span class="text-muted cerca-conta">${
+        cercando
+          ? stato.sRisultati && !stato.sAttesa
+            ? `${righe.length >= 200 ? "prime 200" : righe.length} ${righe.length === 1 ? "spedizione trovata" : "spedizioni trovate"}`
+            : "ricerca…"
+          : `ultime ${righe.length} spedizioni`
+      }</span>
+    </div>
     ${nota("storico")}
     ${
-      stato.storico.length
+      righe.length
         ? `<table class="table">
       <thead><tr><th>Codice</th><th>DDT</th><th>Data</th><th>Vettore</th><th>Destinatario</th><th>Città</th><th>Colli</th><th>Peso</th><th>Borderò</th><th></th></tr></thead>
       <tbody>
-        ${stato.storico
+        ${righe
           .map(
             (r) => `
           <tr>
@@ -840,7 +870,9 @@ function htmlStorico() {
           .join("")}
       </tbody>
     </table>`
-        : `<p class="empty-state text-muted">Nessuna spedizione registrata.</p>`
+        : `<p class="empty-state text-muted">${
+            cercando ? "Nessuna spedizione corrisponde alla ricerca." : "Nessuna spedizione registrata."
+          }</p>`
     }
   </div>`;
 }
@@ -1013,6 +1045,7 @@ function render() {
     bordero: htmlBordero,
     utenti: htmlUtenti,
     costi: htmlCosti,
+    ritiri: htmlRitiri,
     nuova: htmlNuova,
   };
   view.innerHTML = (pagine[stato.tab] || htmlNuova)();
@@ -1042,6 +1075,9 @@ function vaiA(tab) {
   // Anche con un borderò aperto: nel frattempo possono essere nate altre spedizioni.
   if (tab === "bordero") caricaGiornata();
   if (tab === "costi") caricaCosti();
+  if (tab === "ritiri") caricaRitiri();
+  // Con una ricerca attiva si rilegge: nel frattempo le spedizioni possono essere cambiate.
+  if (tab === "storico") cercaStorico(true);
 }
 
 async function caricaGiornata() {
@@ -1069,6 +1105,35 @@ document.querySelector(".app-nav").addEventListener("click", (e) => {
   }
   vaiA(a.dataset.tab);
 });
+
+/** Cerca nello storico mentre si scrive: niente da premere, parte dopo una breve pausa.
+    Arriva solo l'ultima risposta, così una ricerca lenta non sovrascrive quella dopo. */
+let timerStorico = null;
+let giroStorico = 0;
+function cercaStorico(subito) {
+  clearTimeout(timerStorico);
+  const q = stato.sCerca.trim();
+  if (!q) {
+    stato.sRisultati = null;
+    stato.sAttesa = false;
+    return;
+  }
+  timerStorico = setTimeout(
+    async () => {
+      const giro = ++giroStorico;
+      try {
+        const r = await api("/api/storico?q=" + encodeURIComponent(q));
+        if (giro !== giroStorico) return;
+        stato.sRisultati = r.spedizioni;
+        stato.sAttesa = false;
+        if (stato.tab === "storico") render();
+      } catch (err) {
+        console.error(err);
+      }
+    },
+    subito ? 0 : ATTESA_RICERCA
+  );
+}
 
 let timerRicerca = null;
 function ricercaDifferita() {
@@ -1275,6 +1340,13 @@ view.addEventListener("click", async (e) => {
 });
 
 view.addEventListener("input", (e) => {
+  if (e.target.id === "cerca-storico") {
+    stato.sCerca = e.target.value;
+    // I risultati di prima restano a schermo finché non arrivano i nuovi.
+    stato.sAttesa = !!stato.sCerca.trim();
+    render();
+    return cercaStorico();
+  }
   if (e.target.id === "cerca" || e.target.id === "cerca-rubrica") {
     stato.cerca = e.target.value;
     if (e.target.id === "cerca") stato.listaRicerca = !!stato.cerca.trim();
@@ -1382,7 +1454,7 @@ async function salvaElenco(campo, testo) {
 
 /** Riporta nel modulo una spedizione dello storico, per ristamparla o correggerla. */
 async function apriNelModulo(codiceSpedizione, modo) {
-  const r = stato.storico.find((x) => x.codice === codiceSpedizione);
+  const r = trovaSpedizione(codiceSpedizione);
   if (!r) return;
   stato.colli = r.colli;
   stato.ddt = r.ddt || "";
@@ -1460,7 +1532,7 @@ async function salvaModifica(poiStampa) {
 }
 
 async function eliminaSpedizione(codice) {
-  const r = stato.storico.find((x) => x.codice === codice);
+  const r = trovaSpedizione(codice);
   const dettaglio = r ? ` — ${r.nome}, ${r.colli} ${r.colli === 1 ? "collo" : "colli"}` : "";
   if (!confirm(`Eliminare la spedizione ${codice}${dettaglio}?\nIl codice non verrà riutilizzato.`)) return;
   try {
@@ -1477,6 +1549,7 @@ async function eliminaSpedizione(codice) {
     if (stato.ristampa && stato.ristampa.codice === codice) stato.ristampa = null;
     segnala("storico", `Spedizione ${codice} eliminata.`);
     render();
+    cercaStorico();
   } catch (err) {
     alert("Impossibile eliminare la spedizione: " + err.message);
   }
@@ -1584,6 +1657,339 @@ window.addEventListener("afterprint", () => {
   render();
 });
 
+/* — ritiri presso i fornitori —
+   Richieste di ritiro scritte a mano. Il costo è il prezzo netto, se c'è; altrimenti si
+   calcola come per le spedizioni, con zona, fascia di peso e tariffe del vettore. */
+
+/** Il vettore proposto per un ritiro nuovo: l'ultimo usato, altrimenti TDE, altrimenti il primo. */
+function vettoreRitiro() {
+  const ultimo = stato.rModulo && stato.rModulo.vettore;
+  if (ultimo && stato.vettori.includes(ultimo)) return ultimo;
+  return stato.vettori.find((v) => /^TDE\b/i.test(v.trim())) || stato.vettori[0] || "";
+}
+
+function ritiroVuoto() {
+  return {
+    id: null,
+    data: (stato.rDati && stato.rDati.oggi) || stato.oggi,
+    vettore: vettoreRitiro(),
+    fornitore: "",
+    indirizzo: "",
+    capCitta: "",
+    provincia: "",
+    riferimento: "",
+    colli: "1",
+    peso: "",
+    prezzoNetto: "",
+    note: "",
+    stato: "richiesto",
+  };
+}
+
+const numeroTesto = (n) => (n == null || n === "" || n === 0 ? "" : String(n).replace(".", ","));
+
+/** Un ritiro dell'elenco come lo vuole il modulo (e l'API). */
+const ritiroInModulo = (r) => ({
+  id: r.id,
+  data: r.data,
+  vettore: r.vettore,
+  fornitore: r.fornitore,
+  indirizzo: r.indirizzo,
+  capCitta: r.capCitta,
+  provincia: r.provinciaScritta,
+  riferimento: r.riferimento,
+  colli: String(r.colli),
+  peso: numeroTesto(r.peso),
+  prezzoNetto: r.prezzoNetto == null ? "" : numeroTesto(r.prezzoNetto),
+  note: r.note,
+  stato: r.stato,
+});
+
+const tariffeRitiro = (vettore) => (stato.rDati && stato.rDati.tariffe[vettore]) || Costi.TARIFFE_DEFAULT;
+
+/** Il costo del ritiro nel modulo, mentre lo si scrive. */
+function htmlAnteprimaCostoRitiro(m) {
+  const prezzo = Costi.numero(m.prezzoNetto);
+  if (String(m.prezzoNetto).trim() && prezzo == null) {
+    return `<p class="note costi-avviso-testo">Prezzo netto non valido.</p>`;
+  }
+  if (prezzo != null) return `<p class="note">Costo: <strong>${euro(prezzo)}</strong> · prezzo netto</p>`;
+  const c = Costi.calcolaRiga(
+    { capCitta: m.capCitta, provincia: m.provincia, peso: Costi.numero(m.peso) || 0 },
+    tariffeRitiro(m.vettore)
+  );
+  if (c.costo == null) {
+    return `<p class="note costi-avviso-testo">Senza prezzo netto il costo si calcola dalla zona: ${
+      m.capCitta.trim() ? "scrivi la provincia" : "scrivi località e provincia"
+    }.</p>`;
+  }
+  return `<p class="note">Costo calcolato: <strong>${euro(c.costo)}</strong> · ${esc(c.zona)} · ${esc(c.fasciaNome)}${
+    c.pesoMancante ? " (senza peso: fascia minima)" : ""
+  }</p>`;
+}
+
+function htmlModuloRitiro() {
+  const m = stato.rModulo;
+  const pronto = !!m.fornitore.trim() && !!m.data && !!m.vettore;
+  const provinciaAuto = Costi.zonaDi(m.capCitta, tariffeRitiro(m.vettore)).provincia;
+  return `
+    <div class="ritiri-modulo">
+      <h6 class="section-label">${m.id ? "Modifica ritiro" : "Nuova richiesta di ritiro"}</h6>
+      <div class="field">
+        <label>Vettore</label>
+        <div class="chips">
+          ${stato.vettori
+            .map(
+              (v) =>
+                `<button class="chip" type="button" aria-pressed="${v === m.vettore}" data-rvettore="${esc(v)}">${esc(v)}</button>`
+            )
+            .join("")}
+        </div>
+      </div>
+      <div class="campi-affiancati">
+        <div class="field">
+          <label for="r-data">Data ritiro</label>
+          <input class="input" type="date" id="r-data" value="${esc(m.data)}">
+        </div>
+        <div class="field">
+          <label for="r-colli">Colli</label>
+          <input class="input" id="r-colli" inputmode="numeric" value="${esc(m.colli)}">
+        </div>
+      </div>
+      <div class="field">
+        <label for="r-fornitore">Fornitore</label>
+        <input class="input" id="r-fornitore" value="${esc(m.fornitore)}" placeholder="es. Axalta Coating Systems Italy Srl">
+      </div>
+      <div class="field">
+        <label for="r-indirizzo">Indirizzo di ritiro</label>
+        <input class="input" id="r-indirizzo" value="${esc(m.indirizzo)}" placeholder="es. Via Roma 1">
+      </div>
+      <div class="campi-affiancati campi-prov">
+        <div class="field">
+          <label for="r-capCitta">CAP / Città</label>
+          <input class="input" id="r-capCitta" value="${esc(m.capCitta)}" placeholder="es. 35020 Ponte San Nicolò-PD">
+        </div>
+        <div class="field">
+          <label for="r-provincia">Prov.</label>
+          <input class="input input-prov-modulo" id="r-provincia" maxlength="2" value="${esc(m.provincia)}" placeholder="${esc(
+            provinciaAuto.length === 2 ? provinciaAuto : ""
+          )}">
+        </div>
+      </div>
+      <div class="field">
+        <label for="r-riferimento">Riferimento</label>
+        <input class="input" id="r-riferimento" value="${esc(m.riferimento)}" placeholder="n. ordine, DDT del fornitore…">
+      </div>
+      <div class="campi-affiancati campi-meta">
+        <div class="field">
+          <label for="r-peso">Peso (kg)</label>
+          <input class="input" id="r-peso" inputmode="decimal" value="${esc(m.peso)}" placeholder="es. 25">
+        </div>
+        <div class="field">
+          <label for="r-prezzoNetto">Prezzo netto (€)</label>
+          <input class="input" id="r-prezzoNetto" inputmode="decimal" value="${esc(m.prezzoNetto)}" placeholder="facoltativo">
+        </div>
+      </div>
+      ${htmlAnteprimaCostoRitiro(m)}
+      <div class="field">
+        <label for="r-note">Note</label>
+        <textarea class="input ritiri-note" id="r-note" placeholder="orari, referente, pallet…">${esc(m.note)}</textarea>
+      </div>
+      <div class="stack-10">
+        <button class="btn btn-primary btn-block" type="button" id="r-salva"${pronto ? "" : " disabled"}>${
+    m.id ? "Salva modifiche" : "Registra ritiro"
+  }</button>
+        ${m.id ? `<button class="btn btn-ghost btn-block" type="button" id="r-annulla">Annulla</button>` : ""}
+      </div>
+      ${nota("ritiri")}
+    </div>`;
+}
+
+function htmlRigaRitiro(r) {
+  const c = costoRitiro(r, tariffeRitiro(r.vettore));
+  const ritirato = r.stato === "ritirato";
+  const inModifica = stato.rModulo && stato.rModulo.id === r.id;
+  return `
+    <tr${inModifica ? ` class="riga-attiva"` : ""}>
+      <td class="num text-muted">${esc(dataItaliana(r.data))}</td>
+      <td class="num">${esc(r.numero)}</td>
+      <td><span class="tag tag-neutral">${esc(r.vettore)}</span></td>
+      <td>
+        <div class="ritiro-fornitore">${esc(r.fornitore)}</div>
+        <div class="text-muted ritiro-sede">${esc([r.indirizzo, r.capCitta].filter(Boolean).join(" · "))}${
+    r.provincia ? " (" + esc(r.provincia) + ")" : ""
+  }</div>
+      </td>
+      <td class="text-muted">${esc(r.riferimento || "—")}</td>
+      <td class="num cell-right">${r.colli}</td>
+      <td class="num cell-right">${r.peso ? kgTesto(r.peso) + " kg" : "—"}</td>
+      <td class="num cell-right" title="${c.netto ? "Prezzo netto" : c.costo == null ? "Manca la provincia" : "Calcolato: " + esc(c.zona) + ", " + esc(c.fasciaNome)}">${
+    c.costo == null ? `<span class="tag tag-outline">DA DEFINIRE</span>` : euro(c.costo)
+  }<div class="text-muted ritiro-sede">${c.costo == null ? "" : c.netto ? "netto" : "calcolato"}</div></td>
+      <td><button class="chip chip-stato" type="button" aria-pressed="${ritirato}" data-rstato="${r.id}" title="Cambia stato">${
+    ritirato ? "Ritirato" : "Da ritirare"
+  }</button></td>
+      <td class="cell-right azioni-riga">
+        <button class="btn btn-ghost" type="button" data-rmodifica="${r.id}">Modifica</button>
+        <button class="btn btn-ghost btn-elimina" type="button" data-relimina="${r.id}">Elimina</button>
+      </td>
+    </tr>`;
+}
+
+function htmlRitiri() {
+  if (!stato.rDati) {
+    return `<div class="storico"><h2 class="page-title">Ritiri presso fornitori</h2><p class="empty-state text-muted">Caricamento…</p></div>`;
+  }
+  if (!stato.rModulo) stato.rModulo = ritiroVuoto();
+  const ritiri = stato.rDati.ritiri;
+  const cercando = !!stato.rCerca.trim();
+  const daRitirare = ritiri.filter((r) => r.stato !== "ritirato").length;
+  return `
+  <div class="ritiri">
+    <div>
+      <h2 class="page-title">Ritiri presso fornitori</h2>
+      <p class="page-sub text-muted">Le richieste di ritiro da far fare al vettore. Il costo è il prezzo netto, se lo
+      scrivi; altrimenti si calcola come per le spedizioni (zona e peso, con le tariffe del vettore). I ritiri entrano
+      nel totale fattura della schermata Costi.</p>
+    </div>
+    <div class="ritiri-griglia">
+      ${htmlModuloRitiro()}
+      <div class="ritiri-lista">
+        <div class="cerca-riga">
+          <input class="input" id="cerca-ritiri" type="search" autocomplete="off" value="${esc(stato.rCerca)}"
+            placeholder="Cerca per fornitore, località, riferimento, numero, vettore…">
+          <span class="text-muted cerca-conta">${
+            cercando
+              ? `${ritiri.length} ${ritiri.length === 1 ? "ritiro trovato" : "ritiri trovati"}`
+              : `${ritiri.length} ${ritiri.length === 1 ? "ritiro" : "ritiri"} · ${daRitirare} da ritirare`
+          }</span>
+        </div>
+        ${
+          ritiri.length
+            ? `<table class="table costi-table">
+          <thead><tr><th>Data</th><th>Numero</th><th>Vettore</th><th>Fornitore</th><th>Rif.</th><th class="cell-right">Colli</th><th class="cell-right">Peso</th><th class="cell-right">Costo</th><th>Stato</th><th></th></tr></thead>
+          <tbody>${ritiri.map(htmlRigaRitiro).join("")}</tbody>
+        </table>`
+            : `<p class="empty-state text-muted">${
+                cercando ? "Nessun ritiro corrisponde alla ricerca." : "Nessun ritiro registrato."
+              }</p>`
+        }
+      </div>
+    </div>
+  </div>`;
+}
+
+/* — ritiri: azioni — */
+
+let giroRitiri = 0;
+let timerRitiri = null;
+
+async function caricaRitiri() {
+  const giro = ++giroRitiri;
+  try {
+    const d = await api("/api/ritiri?q=" + encodeURIComponent(stato.rCerca.trim()));
+    if (giro !== giroRitiri) return;
+    stato.rDati = d;
+    if (stato.tab === "ritiri") render();
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+/** Corpo per l'API: il modulo più la ricerca in corso, così la risposta è già filtrata. */
+const corpoRitiro = (m) => JSON.stringify({ ...m, q: stato.rCerca.trim() });
+
+async function salvaRitiro() {
+  const m = stato.rModulo;
+  try {
+    const r = await api(m.id ? "/api/ritiri/" + m.id : "/api/ritiri", {
+      method: m.id ? "PUT" : "POST",
+      body: corpoRitiro(m),
+    });
+    stato.rDati = { ...stato.rDati, ...r };
+    segnala("ritiri", m.id ? "Ritiro aggiornato." : `Ritiro ${r.numero} registrato.`);
+    // Il prossimo ritiro riparte vuoto, con lo stesso vettore e la stessa data.
+    stato.rModulo = { ...ritiroVuoto(), vettore: m.vettore, data: m.data };
+  } catch (err) {
+    segnala("ritiri", "Ritiro non salvato: " + err.message);
+  }
+  render();
+}
+
+async function cambiaStatoRitiro(id) {
+  const r = stato.rDati.ritiri.find((x) => x.id === id);
+  if (!r) return;
+  const m = { ...ritiroInModulo(r), stato: r.stato === "ritirato" ? "richiesto" : "ritirato" };
+  try {
+    const d = await api("/api/ritiri/" + id, { method: "PUT", body: corpoRitiro(m) });
+    stato.rDati = { ...stato.rDati, ...d };
+    if (stato.rModulo && stato.rModulo.id === id) stato.rModulo.stato = m.stato;
+  } catch (err) {
+    alert("Impossibile cambiare lo stato: " + err.message);
+  }
+  render();
+}
+
+async function rimuoviRitiro(id) {
+  const r = stato.rDati.ritiri.find((x) => x.id === id);
+  if (!r || !confirm(`Eliminare il ritiro ${r.numero} — ${r.fornitore}?`)) return;
+  try {
+    const d = await api("/api/ritiri/" + id + "?q=" + encodeURIComponent(stato.rCerca.trim()), { method: "DELETE" });
+    stato.rDati = { ...stato.rDati, ...d };
+    if (stato.rModulo && stato.rModulo.id === id) stato.rModulo = ritiroVuoto();
+    segnala("ritiri", `Ritiro ${r.numero} eliminato.`);
+  } catch (err) {
+    alert("Impossibile eliminare il ritiro: " + err.message);
+  }
+  render();
+}
+
+view.addEventListener("click", (e) => {
+  if (stato.tab !== "ritiri") return;
+  const t = e.target;
+  const vettore = t.closest("[data-rvettore]");
+  if (vettore) {
+    stato.rModulo.vettore = vettore.dataset.rvettore;
+    return render();
+  }
+  if (t.closest("#r-salva")) return salvaRitiro();
+  if (t.closest("#r-annulla")) {
+    stato.rModulo = ritiroVuoto();
+    stato.messaggio = null;
+    return render();
+  }
+  const modifica = t.closest("[data-rmodifica]");
+  if (modifica) {
+    const r = stato.rDati.ritiri.find((x) => x.id === Number(modifica.dataset.rmodifica));
+    if (r) stato.rModulo = ritiroInModulo(r);
+    stato.messaggio = null;
+    render();
+    const campo = document.getElementById("r-fornitore");
+    if (campo) campo.scrollIntoView({ block: "center" });
+    return;
+  }
+  const statoBtn = t.closest("[data-rstato]");
+  if (statoBtn) return cambiaStatoRitiro(Number(statoBtn.dataset.rstato));
+  const elimina = t.closest("[data-relimina]");
+  if (elimina) return rimuoviRitiro(Number(elimina.dataset.relimina));
+});
+
+view.addEventListener("input", (e) => {
+  if (stato.tab !== "ritiri") return;
+  const el = e.target;
+  if (el.id === "cerca-ritiri") {
+    stato.rCerca = el.value;
+    clearTimeout(timerRitiri);
+    timerRitiri = setTimeout(caricaRitiri, ATTESA_RICERCA);
+    return;
+  }
+  if (el.id && el.id.startsWith("r-") && stato.rModulo && el.id.slice(2) in stato.rModulo) {
+    stato.rModulo[el.id.slice(2)] = el.value;
+    // Le note non cambiano niente a schermo: non serve ridisegnare.
+    if (el.id !== "r-note") render();
+  }
+});
+
 /* — costi —
    Le regole di calcolo stanno in costi.js (window.Costi), le stesse del foglio Excel
    «analisi costi spedizioni»: qui solo schermata, filtri e salvataggi. Si lavora su un
@@ -1626,6 +2032,17 @@ function righeCosti() {
 }
 
 const daControllare = (r) => r.zona === Costi.DA_DEFINIRE || r.pesoMancante;
+
+/** Il costo di un ritiro: il prezzo netto se c'è, altrimenti la formula delle spedizioni
+    (zona e fascia di peso con le tariffe del vettore). */
+function costoRitiro(r, tariffe) {
+  const c = Costi.calcolaRiga({ ...r, costoFattura: null }, tariffe);
+  const netto = r.prezzoNetto != null;
+  return { ...c, calcolato: c.costo, netto, costo: netto ? r.prezzoNetto : c.costo };
+}
+
+/** I ritiri del vettore nel periodo, con il loro costo. */
+const ritiriCosti = () => ((stato.cDati && stato.cDati.ritiri) || []).map((r) => costoRitiro(r, stato.cDati.tariffe));
 
 function htmlCosti() {
   periodoIniziale();
@@ -1706,7 +2123,14 @@ function htmlKpi(etichetta, valore, nota, classe = "") {
 
 function htmlAnalisiCosti() {
   const righe = righeCosti();
-  const a = Costi.riepiloga(righe, stato.cDati.tariffe, gasolioPeriodo());
+  const ritiri = ritiriCosti();
+  const ritiriSenzaCosto = ritiri.filter((r) => r.costo == null).length;
+  const a = Costi.riepiloga(
+    righe,
+    stato.cDati.tariffe,
+    gasolioPeriodo(),
+    ritiri.reduce((n, r) => n + (r.costo || 0), 0)
+  );
   const controllare = righe.filter(daControllare);
   const mostrate = stato.cFiltro === "controllare" ? controllare : righe;
   const nomeMese = stato.cMese === "tutti" ? "" : Costi.MESI[stato.cMese - 1].toLowerCase();
@@ -1726,7 +2150,17 @@ function htmlAnalisiCosti() {
         gasolio,
         meseSpecifico() ? "importo in fattura per " + esc(nomeMese) : "somma dei mesi del periodo"
       )}
-      ${htmlKpi("Totale fattura", euro(a.totaleFattura), "trasporto + gasolio", "kpi-hero")}
+      ${
+        ritiri.length
+          ? htmlKpi("Ritiri", euro(a.ritiri), `${ritiri.length} ${ritiri.length === 1 ? "ritiro" : "ritiri"} presso fornitori`)
+          : ""
+      }
+      ${htmlKpi(
+        "Totale fattura",
+        euro(a.totaleFattura),
+        ritiri.length ? "trasporto + ritiri + gasolio" : "trasporto + gasolio",
+        "kpi-hero"
+      )}
       ${
         a.nFatturate
           ? htmlKpi(
@@ -1739,7 +2173,7 @@ function htmlAnalisiCosti() {
     </div>
 
     ${
-      controllare.length
+      controllare.length || ritiriSenzaCosto
         ? `<p class="costi-avviso">${
             a.daDefinire
               ? `${a.daDefinire} ${a.daDefinire === 1 ? "spedizione ha" : "spedizioni hanno"} la zona «DA DEFINIRE» e
@@ -1749,7 +2183,12 @@ function htmlAnalisiCosti() {
             a.senzaPeso
               ? `${a.senzaPeso} ${
                   a.senzaPeso === 1 ? "spedizione è senza peso: conteggiata" : "spedizioni sono senza peso: conteggiate"
-                } nella fascia 0-10 kg.`
+                } nella fascia 0-10 kg. `
+              : ""
+          }${
+            ritiriSenzaCosto
+              ? `${ritiriSenzaCosto} ${ritiriSenzaCosto === 1 ? "ritiro non ha" : "ritiri non hanno"} un costo: nella
+                 schermata Ritiri scrivi il prezzo netto oppure la provincia.`
               : ""
           }</p>`
         : ""
@@ -1811,7 +2250,17 @@ function htmlAnalisiCosti() {
               )
               .join("")}
             <tr>
-              <td>Gasolio</td><td></td><td></td>
+              ${
+                ritiri.length
+                  ? `<td>Ritiri presso fornitori</td>
+              <td class="num cell-right">${ritiri.length}</td>
+              <td class="num cell-right">${kgTesto(ritiri.reduce((n, r) => n + r.peso, 0))}</td>
+              <td class="num cell-right">${euro(a.ritiri)}</td><td></td><td></td>
+            </tr>
+            <tr>
+              `
+                  : ""
+              }<td>Gasolio</td><td></td><td></td>
               <td class="num cell-right">${euro(a.gasolio)}</td><td></td><td></td>
             </tr>
             <tr class="riga-totale">
@@ -1846,7 +2295,8 @@ function htmlAnalisiCosti() {
             }</p>`
       }
       <p class="note text-muted">La provincia si ricava dalla sigla in fondo alla località (…-PN); se manca, dal CAP.
-      Scrivila a mano per correggerla. Il costo fattura è quello letto sulla fattura del vettore: lo scostamento è
+      Scritta a mano, resta in memoria per quella località e vale per tutte le spedizioni e i ritiri verso lì, anche
+      i prossimi. Il costo fattura è quello letto sulla fattura del vettore: lo scostamento è
       costo fattura meno costo calcolato.</p>
     </div>`;
 }
@@ -1973,7 +2423,14 @@ async function scegliVettoreCosti(vettore) {
 }
 
 function esportaCostiCsv() {
-  const testo = Costi.csv(righeCosti());
+  // In fondo i ritiri, riconoscibili dal numero RI-… e dalla ragione sociale.
+  const ritiri = ritiriCosti().map((r) => ({
+    ...r,
+    ddt: r.numero,
+    nome: "Ritiro · " + r.fornitore,
+    tariffa: r.netto ? null : r.tariffa,
+  }));
+  const testo = Costi.csv(righeCosti().concat(ritiri));
   const vettore = String(stato.cDati.vettore).replace(/[^A-Za-z0-9]+/g, "-");
   const nome = `costi-${vettore}-${stato.cAnno}-${stato.cMese === "tutti" ? "tutti" : due(stato.cMese)}.csv`;
   const url = URL.createObjectURL(new Blob([testo], { type: "text/csv;charset=utf-8" }));
@@ -2016,8 +2473,12 @@ async function salvaCampoCosto(codice, campo, valore) {
       method: "PUT",
       body: JSON.stringify({ [campo]: valore }),
     });
+    if (campo === "provincia") {
+      // La provincia vale per la località: cambia anche altre righe, si rilegge tutto.
+      return caricaCosti();
+    }
     const r = stato.cDati.spedizioni.find((x) => x.codice === codice);
-    if (r) r[campo] = campo === "costoFattura" ? Costi.numero(valore) : valore;
+    if (r) r[campo] = Costi.numero(valore);
   } catch (err) {
     alert("Impossibile salvare: " + err.message);
   }
@@ -2193,7 +2654,7 @@ async function avvia() {
     )}</p></div>`;
     return;
   }
-  const tab = ["nuova", "storico", "costi", "rubrica", "bordero", "utenti"];
+  const tab = ["nuova", "storico", "ritiri", "costi", "rubrica", "bordero", "utenti"];
   const hash = location.hash.replace("#", "");
   vaiA(tab.includes(hash) && !(hash === "utenti" && window.apiLocale) ? hash : "nuova");
 }
