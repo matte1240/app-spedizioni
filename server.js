@@ -77,6 +77,30 @@ db.exec(`
     utente_id INTEGER NOT NULL,
     creato_at TEXT NOT NULL
   );
+  -- Provincia scritta a mano per una località che non la dice (es. «PALAZZOLO DELLO STELLA»):
+  -- vale per tutte le spedizioni e i ritiri verso quella località, anche i prossimi.
+  CREATE TABLE IF NOT EXISTS province_localita (
+    localita TEXT PRIMARY KEY,
+    provincia TEXT NOT NULL
+  );
+  -- Richieste di ritiro presso i fornitori, scritte a mano.
+  CREATE TABLE IF NOT EXISTS ritiri (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    numero TEXT NOT NULL UNIQUE,
+    creato_at TEXT NOT NULL,
+    data TEXT NOT NULL,
+    vettore TEXT NOT NULL,
+    fornitore TEXT NOT NULL,
+    indirizzo TEXT NOT NULL DEFAULT '',
+    cap_citta TEXT NOT NULL DEFAULT '',
+    provincia TEXT NOT NULL DEFAULT '',
+    riferimento TEXT NOT NULL DEFAULT '',
+    colli INTEGER NOT NULL DEFAULT 1,
+    peso REAL NOT NULL DEFAULT 0,
+    prezzo_netto REAL,
+    note TEXT NOT NULL DEFAULT '',
+    stato TEXT NOT NULL DEFAULT 'richiesto'
+  );
 `);
 
 migra();
@@ -344,7 +368,8 @@ function parseCsv(text) {
 /** Il numero del documento di trasporto: obbligatorio, una riga sola. */
 const ddtValido = (v) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
 
-/** Il peso in kg: facoltativo, 0 vuol dire «non indicato». Accetta la virgola. */
+/** Il peso in kg, obbligatorio per le spedizioni nuove (serve al calcolo dei costi):
+    0 vuol dire «non indicato» e resta solo sulle spedizioni registrate prima. Accetta la virgola. */
 function pesoValido(v) {
   const n = Number(String(v ?? "").replace(",", ".").trim());
   if (!Number.isFinite(n) || n <= 0) return 0;
@@ -468,8 +493,12 @@ const creaBordero = (b) =>
       )
       .all(...b.codici);
     if (!righe.length) throw new Error("nessuna spedizione da inserire");
-    // Il mittente del documento è quello con cui le spedizioni sono state create.
-    const mittente = righe[0].mittente || b.mittente;
+    // Un borderò è di una sola filiale: le spedizioni di sedi diverse non si mescolano.
+    const mittente = b.mittente;
+    const altra = righe.find((r) => r.mittente !== mittente);
+    if (altra) {
+      throw new ErroreHttp(409, `La spedizione ${altra.codice} parte da ${altra.mittente}, non da ${mittente}.`);
+    }
 
     const { anno, seq } = prossimoSeq("bordero");
     const numero = "BO-" + anno + "-" + String(seq).padStart(4, "0");
@@ -481,15 +510,15 @@ const creaBordero = (b) =>
     return numero;
   });
 
-/** Aggiunge spedizioni a un borderò già emesso: devono essere della stessa giornata
-    e dello stesso vettore, e non appartenere già a un altro borderò. */
+/** Aggiunge spedizioni a un borderò già emesso: devono essere della stessa giornata,
+    dello stesso vettore e della stessa filiale, e non appartenere già a un altro borderò. */
 const aggiungiAlBordero = (numero, codici) =>
   inTransazione(() => {
-    const b = db.prepare("SELECT numero, giorno, vettore FROM bordero WHERE numero = ?").get(numero);
+    const b = db.prepare("SELECT numero, giorno, vettore, mittente FROM bordero WHERE numero = ?").get(numero);
     if (!b) throw new ErroreHttp(404, "borderò inesistente");
     const posti = codici.map(() => "?").join(",");
     const righe = db
-      .prepare(`SELECT codice, creato_at, vettore, bordero FROM spedizioni WHERE codice IN (${posti})`)
+      .prepare(`SELECT codice, creato_at, vettore, mittente, bordero FROM spedizioni WHERE codice IN (${posti})`)
       .all(...codici);
     if (righe.length !== codici.length) throw new ErroreHttp(404, "spedizione inesistente");
     for (const r of righe) {
@@ -498,6 +527,8 @@ const aggiungiAlBordero = (numero, codici) =>
         throw new ErroreHttp(409, `La spedizione ${r.codice} non è della giornata del borderò.`);
       if (r.vettore !== b.vettore)
         throw new ErroreHttp(409, `La spedizione ${r.codice} è di un altro vettore (${r.vettore}).`);
+      if (r.mittente !== b.mittente)
+        throw new ErroreHttp(409, `La spedizione ${r.codice} parte da ${r.mittente}, non da ${b.mittente}.`);
     }
     const marca = db.prepare("UPDATE spedizioni SET bordero = ? WHERE codice = ?");
     for (const r of righe) marca.run(numero, r.codice);
@@ -536,12 +567,15 @@ const mappaSpedizione = (r) => ({
   bordero: r.bordero,
 });
 
-/** Spedizioni di un giorno (data locale YYYY-MM-DD), opzionalmente di un vettore. */
-function spedizioniDelGiorno(giorno, vettore) {
+/** Spedizioni di un giorno (data locale YYYY-MM-DD), opzionalmente di un vettore e di una filiale. */
+function spedizioniDelGiorno(giorno, vettore, mittente) {
   const righe = db.prepare(`${RIGA_SPEDIZIONE} ORDER BY id`).all();
   return righe
     .map(mappaSpedizione)
-    .filter((r) => giornoLocale(r.data) === giorno && (!vettore || r.vettore === vettore));
+    .filter(
+      (r) =>
+        giornoLocale(r.data) === giorno && (!vettore || r.vettore === vettore) && (!mittente || r.mittente === mittente)
+    );
 }
 
 function giornoLocale(iso) {
@@ -569,7 +603,7 @@ function borderoDettaglio(numero) {
 function elencoBordero() {
   return db
     .prepare(
-      `SELECT b.numero, b.giorno, b.vettore, b.creato_at,
+      `SELECT b.numero, b.giorno, b.vettore, b.mittente, b.creato_at,
               (SELECT COUNT(*) FROM spedizioni s WHERE s.bordero = b.numero) AS spedizioni,
               (SELECT IFNULL(SUM(s.colli), 0) FROM spedizioni s WHERE s.bordero = b.numero) AS colli
        FROM bordero b ORDER BY b.id DESC LIMIT 50`
@@ -579,6 +613,7 @@ function elencoBordero() {
       numero: r.numero,
       giorno: r.giorno,
       vettore: r.vettore,
+      mittente: r.mittente,
       creatoAt: r.creato_at,
       spedizioni: r.spedizioni,
       colli: r.colli,
@@ -588,12 +623,16 @@ function elencoBordero() {
 /** Le giornate con spedizioni, dalla più recente: alimentano il menu del borderò. */
 function giornate(limite = 30) {
   const conteggi = new Map();
-  for (const r of db.prepare("SELECT creato_at, colli, bordero FROM spedizioni").all()) {
+  for (const r of db.prepare("SELECT creato_at, colli, bordero, mittente FROM spedizioni").all()) {
     const giorno = giornoLocale(r.creato_at);
-    const g = conteggi.get(giorno) || { giorno, spedizioni: 0, colli: 0, liberi: 0 };
+    const g = conteggi.get(giorno) || { giorno, spedizioni: 0, colli: 0, liberi: 0, sedi: {} };
     g.spedizioni++;
     g.colli += r.colli;
     if (!r.bordero) g.liberi++;
+    // Gli stessi conteggi per filiale: il borderò ne mostra una sola.
+    const s = (g.sedi[r.mittente] = g.sedi[r.mittente] || { spedizioni: 0, liberi: 0 });
+    s.spedizioni++;
+    if (!r.bordero) s.liberi++;
     conteggi.set(giorno, g);
   }
   return [...conteggi.values()].sort((a, b) => b.giorno.localeCompare(a.giorno)).slice(0, limite);
@@ -601,23 +640,65 @@ function giornate(limite = 30) {
 
 const LIMITE_RICERCA = 50;
 
-function cercaClienti(q) {
+/** Ricerca in anagrafica: ogni parola deve comparire in nome, indirizzo, località, codice
+    o P.IVA. Prima chi ha la ragione sociale che comincia con il testo cercato. */
+function cercaClienti(q, limite = LIMITE_RICERCA) {
   const query = String(q || "").trim();
-  if (!query) {
-    return db
-      .prepare("SELECT id, codice, ragione_sociale, indirizzo, cap_citta FROM clienti ORDER BY ragione_sociale LIMIT ?")
-      .all(LIMITE_RICERCA);
-  }
-  const like = "%" + query.replace(/[%_]/g, "") + "%";
+  const { dove, valori } = condizioneRicerca(query, ["ragione_sociale", "cap_citta", "indirizzo", "codice", "piva"]);
   return db
     .prepare(
-      `SELECT id, codice, ragione_sociale, indirizzo, cap_citta FROM clienti
-       WHERE ragione_sociale LIKE ? OR cap_citta LIKE ? OR indirizzo LIKE ? OR codice = ?
-       ORDER BY CASE WHEN ragione_sociale LIKE ? THEN 0 ELSE 1 END, ragione_sociale
+      `SELECT id, codice, ragione_sociale, indirizzo, cap_citta, piva FROM clienti
+       WHERE ${dove}
+       ORDER BY CASE WHEN ragione_sociale LIKE ? THEN 0 ELSE 1 END, ragione_sociale, cap_citta
        LIMIT ?`
     )
-    .all(like, like, like, query, query.replace(/[%_]/g, "") + "%", LIMITE_RICERCA);
+    .all(...valori, query.replace(/[%_]/g, "") + "%", limite);
 }
+
+/** Una riga d'anagrafica scritta a mano: la ragione sociale è obbligatoria. */
+function clienteValido(b) {
+  const testo = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+  const c = {
+    codice: testo(b.codice, 40),
+    ragione_sociale: testo(b.ragione_sociale, 160),
+    indirizzo: testo(b.indirizzo, 200),
+    cap_citta: testo(b.cap_citta, 120),
+    piva: testo(b.piva, 40),
+  };
+  if (!c.ragione_sociale) throw new ErroreHttp(400, "Manca la ragione sociale");
+  return c;
+}
+
+const CAMPI_CLIENTE = ["codice", "ragione_sociale", "indirizzo", "cap_citta", "piva"];
+
+function aggiungiCliente(c) {
+  const ins = db
+    .prepare(`INSERT INTO clienti (${CAMPI_CLIENTE.join(", ")}) VALUES (${CAMPI_CLIENTE.map(() => "?").join(", ")})`)
+    .run(...CAMPI_CLIENTE.map((k) => c[k]));
+  return Number(ins.lastInsertRowid);
+}
+
+/** Corregge una riga d'anagrafica. Le spedizioni già registrate tengono l'indirizzo con
+    cui sono nate: l'etichetta stampata non cambia. */
+function modificaCliente(id, c) {
+  const esito = db
+    .prepare(`UPDATE clienti SET ${CAMPI_CLIENTE.map((k) => k + " = ?").join(", ")} WHERE id = ?`)
+    .run(...CAMPI_CLIENTE.map((k) => c[k]), id);
+  if (!esito.changes) throw new ErroreHttp(404, "indirizzo inesistente");
+}
+
+function eliminaCliente(id) {
+  const esito = db.prepare("DELETE FROM clienti WHERE id = ?").run(id);
+  if (!esito.changes) throw new ErroreHttp(404, "indirizzo inesistente");
+}
+
+/** Risposta della schermata Anagrafica: le righe trovate e quante sono in tutto. */
+const LIMITE_ANAGRAFICA = 300;
+const datiAnagrafica = (q) => ({
+  clienti: cercaClienti(q, LIMITE_ANAGRAFICA),
+  totaleClienti: contaClienti(),
+  limite: LIMITE_ANAGRAFICA,
+});
 
 const contaClienti = () => db.prepare("SELECT COUNT(*) n FROM clienti").get().n;
 
@@ -659,9 +740,18 @@ function salvaDestinatario(b) {
   return { id: Number(ins.lastInsertRowid), codice, ...dati };
 }
 
+/** La sede di partenza proposta è di ciascun utente: quella che sceglie un collega non
+    cambia quella degli altri. Chi non ne ha ancora scelta una parte dalla vecchia sede
+    comune (se c'è) o dalla prima dell'elenco. */
+const chiaveMittente = (utente) => "mittente:" + utente.id;
+
 function stato(q, utente) {
   const sedi = db.prepare("SELECT nome FROM sedi ORDER BY ordine, id").all().map((r) => r.nome);
-  const mittente = getImpostazione.get("mittente")?.valore || sedi[0] || "";
+  const mittente =
+    (utente && getImpostazione.get(chiaveMittente(utente))?.valore) ||
+    getImpostazione.get("mittente")?.valore ||
+    sedi[0] ||
+    "";
   return {
     clienti: cercaClienti(q),
     totaleClienti: contaClienti(),
@@ -723,10 +813,37 @@ function vettoreCosti(richiesto) {
   return vettori.find(eTde) || vettori[0] || "";
 }
 
+/* — province scritte a mano, per località — */
+
+/** località normalizzata → sigla. */
+const provinceLocalita = () =>
+  new Map(db.prepare("SELECT localita, provincia FROM province_localita").all().map((r) => [r.localita, r.provincia]));
+
+/** Ricorda (o dimentica, con sigla vuota) la provincia di una località. Falso se la
+    località è vuota: allora non c'è niente a cui legarla. */
+function salvaProvinciaLocalita(capCitta, sigla) {
+  const chiave = Costi.chiaveLocalita(capCitta);
+  if (!chiave) return false;
+  if (sigla) {
+    db.prepare(
+      `INSERT INTO province_localita (localita, provincia) VALUES (?, ?)
+       ON CONFLICT(localita) DO UPDATE SET provincia = excluded.provincia`
+    ).run(chiave, sigla);
+  } else {
+    db.prepare("DELETE FROM province_localita WHERE localita = ?").run(chiave);
+  }
+  return true;
+}
+
+/** La provincia usata nel calcolo: quella della riga, poi quella della località. */
+const provinciaDi = (propria, capCitta, province) =>
+  propria || province.get(Costi.chiaveLocalita(capCitta)) || "";
+
 /** Le spedizioni del vettore nel periodo con i dati che servono al calcolo. Il calcolo
     lo fa l'interfaccia, con le stesse regole (app/costi.js). */
 function datiCosti({ anno, mese, vettore }) {
   const v = vettoreCosti(vettore);
+  const province = provinceLocalita();
   const tutte = db
     .prepare(
       `SELECT codice, creato_at, destinatario, cap_citta, ddt, peso, costo_fattura, provincia_costi
@@ -741,17 +858,163 @@ function datiCosti({ anno, mese, vettore }) {
       ddt: r.ddt,
       peso: r.peso,
       costoFattura: r.costo_fattura,
-      provincia: r.provincia_costi,
+      provincia: provinciaDi(r.provincia_costi, r.cap_citta, province),
     }));
+  const ritiri = db
+    .prepare(`${RIGA_RITIRO} WHERE vettore = ? ORDER BY data, id`)
+    .all(v)
+    .map((r) => mappaRitiro(r, province));
   const anni = new Set([new Date().getFullYear()]);
   for (const r of tutte) anni.add(Number(r.data.slice(0, 4)));
+  for (const r of ritiri) anni.add(Number(r.data.slice(0, 4)));
   return {
     vettore: v,
     spedizioni: tutte.filter((r) => Costi.nelPeriodo(r.data, anno, mese)),
+    ritiri: ritiri.filter((r) => Costi.nelPeriodo(r.data, anno, mese)),
     anni: [...anni].sort((a, b) => b - a),
     tariffe: tariffeDi(v),
     gasolio: gasolioTutti()[v] || {},
   };
+}
+
+/* — ricerca — */
+
+/** Condizione SQL per una ricerca a parole: ogni parola deve comparire in almeno una
+    delle colonne. Maiuscole e minuscole non contano. */
+function condizioneRicerca(q, colonne) {
+  const parole = String(q || "")
+    .replace(/[%_]/g, "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 8);
+  if (!parole.length) return { dove: "1", valori: [] };
+  const una = "(" + colonne.map((c) => `${c} LIKE ?`).join(" OR ") + ")";
+  return {
+    dove: parole.map(() => una).join(" AND "),
+    valori: parole.flatMap((p) => colonne.map(() => "%" + p + "%")),
+  };
+}
+
+const LIMITE_STORICO = 200;
+
+/** Spedizioni che contengono il testo cercato: codice, DDT, cliente, località, vettore… */
+function cercaSpedizioni(q) {
+  const { dove, valori } = condizioneRicerca(q, [
+    "codice", "ddt", "destinatario", "indirizzo", "cap_citta", "vettore", "bordero", "cliente_codice", "mittente",
+  ]);
+  return db
+    .prepare(`${RIGA_SPEDIZIONE} WHERE ${dove} ORDER BY id DESC LIMIT ?`)
+    .all(...valori, LIMITE_STORICO)
+    .map(mappaSpedizione);
+}
+
+/* — ritiri presso i fornitori — */
+
+const RIGA_RITIRO = `SELECT id, numero, creato_at, data, vettore, fornitore, indirizzo, cap_citta, provincia,
+                            riferimento, colli, peso, prezzo_netto, note, stato FROM ritiri`;
+
+const mappaRitiro = (r, province) => ({
+  id: r.id,
+  numero: r.numero,
+  data: r.data,
+  vettore: r.vettore,
+  fornitore: r.fornitore,
+  indirizzo: r.indirizzo,
+  capCitta: r.cap_citta,
+  provinciaScritta: r.provincia,
+  provincia: provinciaDi(r.provincia, r.cap_citta, province),
+  riferimento: r.riferimento,
+  colli: r.colli,
+  peso: r.peso,
+  prezzoNetto: r.prezzo_netto,
+  note: r.note,
+  stato: r.stato,
+});
+
+const STATI_RITIRO = ["richiesto", "ritirato"];
+
+/** Controlla e ripulisce un ritiro scritto nel modulo. */
+function ritiroValido(b) {
+  const testo = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+  const data = String(b.data || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) throw new ErroreHttp(400, "Manca la data del ritiro");
+  const vettore = testo(b.vettore, 80);
+  if (!vettore) throw new ErroreHttp(400, "Manca il vettore");
+  const fornitore = testo(b.fornitore, 160);
+  if (!fornitore) throw new ErroreHttp(400, "Manca il fornitore");
+  const provincia = testo(b.provincia, 2).toUpperCase();
+  if (provincia && !/^[A-Z]{2}$/.test(provincia)) throw new ErroreHttp(400, "La provincia è una sigla di due lettere");
+  const prezzo = Costi.numero(b.prezzoNetto);
+  if (prezzo != null && (prezzo < 0 || prezzo > 1e6)) throw new ErroreHttp(400, "Prezzo netto non valido");
+  return {
+    data,
+    vettore,
+    fornitore,
+    indirizzo: testo(b.indirizzo, 200),
+    cap_citta: testo(b.capCitta, 120),
+    provincia,
+    riferimento: testo(b.riferimento, 80),
+    colli: Math.max(1, Math.min(99, Number(b.colli) || 1)),
+    peso: pesoValido(b.peso),
+    prezzo_netto: prezzo == null ? null : Math.round(prezzo * 100) / 100,
+    note: String(b.note ?? "").trim().slice(0, 1000),
+    stato: STATI_RITIRO.includes(b.stato) ? b.stato : "richiesto",
+  };
+}
+
+const CAMPI_RITIRO = [
+  "data", "vettore", "fornitore", "indirizzo", "cap_citta", "provincia", "riferimento", "colli", "peso",
+  "prezzo_netto", "note", "stato",
+];
+
+/** Una provincia scritta nel ritiro vale anche per le prossime volte verso quella località. */
+function ricordaProvinciaRitiro(r) {
+  if (r.provincia) salvaProvinciaLocalita(r.cap_citta, r.provincia);
+}
+
+const creaRitiro = (r) =>
+  inTransazione(() => {
+    const { anno, seq } = prossimoSeq("ritiro");
+    const numero = "RI-" + anno + "-" + String(seq).padStart(4, "0");
+    db.prepare(
+      `INSERT INTO ritiri (numero, creato_at, ${CAMPI_RITIRO.join(", ")})
+       VALUES (?, ?, ${CAMPI_RITIRO.map(() => "?").join(", ")})`
+    ).run(numero, new Date().toISOString(), ...CAMPI_RITIRO.map((c) => r[c]));
+    ricordaProvinciaRitiro(r);
+    return numero;
+  });
+
+const aggiornaRitiro = (id, r) =>
+  inTransazione(() => {
+    if (!db.prepare("SELECT 1 FROM ritiri WHERE id = ?").get(id)) throw new ErroreHttp(404, "ritiro inesistente");
+    db.prepare(`UPDATE ritiri SET ${CAMPI_RITIRO.map((c) => c + " = ?").join(", ")} WHERE id = ?`).run(
+      ...CAMPI_RITIRO.map((c) => r[c]),
+      id
+    );
+    ricordaProvinciaRitiro(r);
+  });
+
+function eliminaRitiro(id) {
+  const esito = db.prepare("DELETE FROM ritiri WHERE id = ?").run(id);
+  if (!esito.changes) throw new ErroreHttp(404, "ritiro inesistente");
+}
+
+/** I ritiri (gli ultimi, o quelli che contengono il testo cercato) e le tariffe dei
+    vettori per calcolarne il costo quando manca il prezzo netto. */
+function datiRitiri(q) {
+  const province = provinceLocalita();
+  const { dove, valori } = condizioneRicerca(q, [
+    "numero", "fornitore", "indirizzo", "cap_citta", "riferimento", "vettore", "note",
+  ]);
+  const ritiri = db
+    .prepare(`${RIGA_RITIRO} WHERE ${dove} ORDER BY data DESC, id DESC LIMIT 300`)
+    .all(...valori)
+    .map((r) => mappaRitiro(r, province));
+  const vettori = new Set(elencoVettori());
+  for (const r of ritiri) vettori.add(r.vettore);
+  const tariffe = {};
+  for (const v of vettori) tariffe[v] = tariffeDi(v);
+  return { ritiri, tariffe, oggi: giornoLocale(new Date().toISOString()) };
 }
 
 /** Periodo dalla query: anno e mese numerici oppure "tutti". */
@@ -854,8 +1117,65 @@ function vaiA(res, dove) {
   res.end();
 }
 
+/* — aggiornamenti in tempo reale —
+   Ogni pagina aperta tiene una connessione a /api/eventi (Server-Sent Events). Quando
+   qualcuno salva qualcosa, il server manda a tutti un avviso «cambio» con l'area
+   toccata; i dati veri le pagine li rileggono dalle solite API. L'avviso non contiene
+   dati, quindi non c'è niente da proteggere oltre alla sessione con cui ci si collega. */
+
+const ascoltatori = new Set(); // { res, token }
+
+function apriEventi(req, res, token) {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    // nginx: niente buffer, gli avvisi devono uscire subito.
+    "x-accel-buffering": "no",
+  });
+  // Se la connessione cade il browser riprova da solo dopo 3 secondi.
+  res.write("retry: 3000\n: collegato\n\n");
+  const a = { res, token };
+  ascoltatori.add(a);
+  req.on("close", () => ascoltatori.delete(a));
+}
+
+/** Avvisa tutte le pagine aperte che `area` è cambiata. `client` è la pagina che ha
+    fatto il cambio: lo ha già a schermo e l'avviso lo ignora. */
+function annuncia(area, client) {
+  if (!ascoltatori.size) return;
+  const messaggio = `event: cambio\ndata: ${JSON.stringify({ area, client: client || "" })}\n\n`;
+  for (const a of ascoltatori) a.res.write(messaggio);
+}
+
+/** L'area di una scrittura, dal suo indirizzo: /api/costi/tariffe → costi, … */
+function areaDi(percorso) {
+  const pezzo = percorso.split("/")[2] || "";
+  return { clienti: "anagrafica", sedi: "elenchi", vettori: "elenchi" }[pezzo] || pezzo;
+}
+
+// Scritture che riguardano solo chi le fa: nessun altro deve rileggere niente.
+const SCRITTURE_PERSONALI = new Set(["/api/login", "/api/logout", "/api/mittente", "/api/costi/vettore"]);
+
+// Ogni 25 secondi una riga vuota tiene aperta la connessione attraverso i proxy, e chi
+// non ha più una sessione valida (uscito, password cambiata, utente rimosso) viene staccato.
+setInterval(() => {
+  for (const a of ascoltatori) {
+    if (!utenteDellaSessione(a.token)) {
+      ascoltatori.delete(a);
+      a.res.end();
+    } else a.res.write(": ping\n\n");
+  }
+}, 25000).unref();
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
+  // A risposta inviata: se era una scrittura andata a buon fine, lo si dice a tutti.
+  if (req.method !== "GET" && url.pathname.startsWith("/api/") && !SCRITTURE_PERSONALI.has(url.pathname)) {
+    res.on("finish", () => {
+      if (res.statusCode < 400) annuncia(areaDi(url.pathname), String(req.headers["x-client"] || "").slice(0, 40));
+    });
+  }
   try {
     // Serve al HEALTHCHECK del container, che non ha una sessione: non espone dati.
     if (url.pathname === "/api/salute" && req.method === "GET") {
@@ -888,6 +1208,10 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === "/login") return servi(res, "/login.html");
       if (PUBBLICI.has(url.pathname)) return servi(res, url.pathname);
       return vaiA(res, "/login");
+    }
+
+    if (url.pathname === "/api/eventi" && req.method === "GET") {
+      return apriEventi(req, res, cookie(req, COOKIE_SESSIONE));
     }
 
     // Chi è già dentro non ha motivo di rivedere il modulo di accesso.
@@ -940,6 +1264,36 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { clienti: cercaClienti(url.searchParams.get("q")), totaleClienti: contaClienti() });
     }
 
+    if (url.pathname === "/api/anagrafica" && req.method === "GET") {
+      return json(res, 200, datiAnagrafica(url.searchParams.get("q")));
+    }
+
+    if (url.pathname === "/api/anagrafica" && req.method === "POST") {
+      const b = JSON.parse((await leggiCorpo(req, 16 * 1024)) || "{}");
+      try {
+        const id = aggiungiCliente(clienteValido(b));
+        return json(res, 200, { id, ...datiAnagrafica(b.q) });
+      } catch (e) {
+        return json(res, e.stato || 400, { errore: e.message });
+      }
+    }
+
+    if (url.pathname.startsWith("/api/anagrafica/") && (req.method === "PUT" || req.method === "DELETE")) {
+      const id = Number(url.pathname.slice("/api/anagrafica/".length));
+      if (!Number.isInteger(id) || id <= 0) return json(res, 400, { errore: "indirizzo sconosciuto" });
+      try {
+        if (req.method === "DELETE") {
+          eliminaCliente(id);
+          return json(res, 200, datiAnagrafica(url.searchParams.get("q")));
+        }
+        const b = JSON.parse((await leggiCorpo(req, 16 * 1024)) || "{}");
+        modificaCliente(id, clienteValido(b));
+        return json(res, 200, datiAnagrafica(b.q));
+      } catch (e) {
+        return json(res, e.stato || 400, { errore: e.message });
+      }
+    }
+
     if (url.pathname === "/api/clienti" && req.method === "POST") {
       const { csv } = JSON.parse((await leggiCorpo(req)) || "{}");
       const clienti = parseCsv(csv);
@@ -971,7 +1325,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/mittente" && req.method === "POST") {
       const { mittente } = JSON.parse((await leggiCorpo(req)) || "{}");
       if (!mittente) return json(res, 400, { errore: "mittente mancante" });
-      setImpostazione.run("mittente", String(mittente));
+      setImpostazione.run(chiaveMittente(utente), String(mittente));
       return json(res, 200, { mittente: String(mittente) });
     }
 
@@ -980,6 +1334,7 @@ const server = http.createServer(async (req, res) => {
       if (!b.vettore || !b.mittente) return json(res, 400, { errore: "dati incompleti" });
       const ddt = ddtValido(b.ddt);
       if (!ddt) return json(res, 400, { errore: "Manca il numero DDT" });
+      if (!pesoValido(b.peso)) return json(res, 400, { errore: "Manca il peso in kg" });
       let c;
       try {
         c = salvaDestinatario(b);
@@ -1011,6 +1366,7 @@ const server = http.createServer(async (req, res) => {
         if (!b.vettore || !b.mittente) return json(res, 400, { errore: "dati incompleti" });
         const ddt = ddtValido(b.ddt);
         if (!ddt) return json(res, 400, { errore: "Manca il numero DDT" });
+        if (!pesoValido(b.peso)) return json(res, 400, { errore: "Manca il peso in kg" });
         // Anche le correzioni fatte qui aggiornano l'anagrafica.
         const c = salvaDestinatario(b);
         aggiornaSpedizione(codice, {
@@ -1095,16 +1451,62 @@ const server = http.createServer(async (req, res) => {
       if ("provincia" in b) {
         const sigla = String(b.provincia || "").trim().toUpperCase();
         if (sigla && !/^[A-Z]{2}$/.test(sigla)) return json(res, 400, { errore: "La provincia è una sigla di due lettere" });
-        db.prepare("UPDATE spedizioni SET provincia_costi = ? WHERE codice = ?").run(sigla, codice);
+        const { cap_citta } = db.prepare("SELECT cap_citta FROM spedizioni WHERE codice = ?").get(codice);
+        if (salvaProvinciaLocalita(cap_citta, sigla)) {
+          // La regola è della località: le correzioni fatte riga per riga verso la stessa
+          // località (versione precedente) non devono più coprirla.
+          const chiave = Costi.chiaveLocalita(cap_citta);
+          const pulisci = db.prepare("UPDATE spedizioni SET provincia_costi = '' WHERE codice = ?");
+          for (const r of db.prepare("SELECT codice, cap_citta FROM spedizioni WHERE provincia_costi <> ''").all()) {
+            if (Costi.chiaveLocalita(r.cap_citta) === chiave) pulisci.run(r.codice);
+          }
+        } else {
+          // Senza località la provincia resta della sola spedizione.
+          db.prepare("UPDATE spedizioni SET provincia_costi = ? WHERE codice = ?").run(sigla, codice);
+        }
       }
       return json(res, 200, { ok: true });
+    }
+
+    if (url.pathname === "/api/storico" && req.method === "GET") {
+      return json(res, 200, { spedizioni: cercaSpedizioni(url.searchParams.get("q")) });
+    }
+
+    if (url.pathname === "/api/ritiri" && req.method === "GET") {
+      return json(res, 200, datiRitiri(url.searchParams.get("q")));
+    }
+
+    if (url.pathname === "/api/ritiri" && req.method === "POST") {
+      const b = JSON.parse((await leggiCorpo(req, 64 * 1024)) || "{}");
+      try {
+        const numero = creaRitiro(ritiroValido(b));
+        return json(res, 200, { numero, ...datiRitiri(b.q) });
+      } catch (e) {
+        return json(res, e.stato || 400, { errore: e.message });
+      }
+    }
+
+    if (url.pathname.startsWith("/api/ritiri/") && (req.method === "PUT" || req.method === "DELETE")) {
+      const id = Number(url.pathname.slice("/api/ritiri/".length));
+      if (!Number.isInteger(id) || id <= 0) return json(res, 400, { errore: "ritiro sconosciuto" });
+      try {
+        if (req.method === "DELETE") {
+          eliminaRitiro(id);
+          return json(res, 200, datiRitiri(url.searchParams.get("q")));
+        }
+        const b = JSON.parse((await leggiCorpo(req, 64 * 1024)) || "{}");
+        aggiornaRitiro(id, ritiroValido(b));
+        return json(res, 200, datiRitiri(b.q));
+      } catch (e) {
+        return json(res, e.stato || 400, { errore: e.message });
+      }
     }
 
     if (url.pathname === "/api/spedizioni" && req.method === "GET") {
       const giorno = url.searchParams.get("giorno") || giornoLocale(new Date().toISOString());
       return json(res, 200, {
         giorno,
-        spedizioni: spedizioniDelGiorno(giorno, url.searchParams.get("vettore") || ""),
+        spedizioni: spedizioniDelGiorno(giorno, url.searchParams.get("vettore") || "", url.searchParams.get("mittente") || ""),
       });
     }
 
@@ -1144,7 +1546,7 @@ const server = http.createServer(async (req, res) => {
           giorno: String(b.giorno || giornoLocale(new Date().toISOString())),
         });
       } catch (e) {
-        return json(res, 400, { errore: e.message });
+        return json(res, e.stato || 400, { errore: e.message });
       }
       return json(res, 200, { bordero: borderoDettaglio(numero), stato: stato("", utente) });
     }

@@ -27,6 +27,7 @@ body { margin: 0; }
 }
 .nav-meta { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .nav-meta .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
+.nav-meta .dot-spento { background: transparent; box-shadow: inset 0 0 0 1px var(--color-accent); }
 
 /* — shared — */
 .page-title { margin: 0 0 4px; }
@@ -181,6 +182,14 @@ select.input { appearance: none; }
 .bordero-sheet { height: auto; min-height: 297mm; padding: 14mm 14mm 10mm; gap: 5mm; }
 .bordero-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10mm; }
 .bordero-numero { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin-top: 1mm; }
+/* La filiale in evidenza: i borderò di sedi diverse non si devono confondere. */
+.bordero-filiale {
+  display: inline-block; margin-top: 2mm; padding: 1mm 3mm;
+  border: 1.5px solid #17181f; border-radius: 1.5mm;
+  font-size: 14px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+}
+.bordero-recenti td { white-space: nowrap; }
+.bordero-conta { font-size: 12px; }
 .bordero-meta { display: flex; gap: 8mm; text-align: right; }
 .bordero-meta div { display: flex; flex-direction: column; gap: 1mm; }
 .bordero-meta span {
@@ -244,10 +253,10 @@ select.input { appearance: none; }
 /* — rubrica — */
 .rubrica {
   display: grid;
-  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
-  gap: 48px;
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+  gap: 40px;
   padding: 28px 32px 64px;
-  max-width: 1100px;
+  max-width: 1500px;
   align-items: start;
 }
 .rubrica-col { display: flex; flex-direction: column; gap: 16px; }
@@ -255,6 +264,8 @@ select.input { appearance: none; }
 .sedi-input { min-height: 96px; font-size: 13px; }
 .rubrica-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .rubrica-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.rubrica-list .cerca-riga { margin: 0; }
+.input-anagrafica { width: 100%; min-width: 70px; }
 
 @media (max-width: 900px) {
   .nuova, .rubrica { grid-template-columns: minmax(0, 1fr); gap: 32px; }
@@ -357,6 +368,33 @@ select.input { appearance: none; }
   .costi-riepiloghi { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* — ricerca (storico, ritiri) — */
+.cerca-riga { display: flex; align-items: center; gap: 14px; margin: 0 0 16px; }
+.cerca-riga .input { max-width: 520px; }
+.cerca-conta { font-size: 12px; white-space: nowrap; }
+
+/* — ritiri — */
+.ritiri { padding: 28px 32px 64px; max-width: 1400px; display: flex; flex-direction: column; gap: 24px; }
+.ritiri-griglia {
+  display: grid; grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); gap: 40px; align-items: start;
+}
+.ritiri-modulo { display: flex; flex-direction: column; gap: 14px; }
+.ritiri-lista { min-width: 0; }
+.ritiri-note { min-height: 64px; font-size: 13px; }
+.campi-prov { grid-template-columns: minmax(0, 1fr) 64px; }
+.campi-meta { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.input-prov-modulo { text-transform: uppercase; text-align: center; }
+.input-prov-modulo::placeholder { color: color-mix(in srgb, var(--color-text) 45%, transparent); }
+.ritiro-fornitore { font-weight: 500; }
+.ritiro-sede { font-size: 12px; }
+.chip-stato { font-size: 12px; padding: 3px 10px; white-space: nowrap; }
+.costi-table .riga-attiva td { background: var(--color-accent-900); }
+.costi-avviso-testo { color: #d9b384; }
+
+@media (max-width: 1000px) {
+  .ritiri-griglia { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media print {
   @page { size: A4; margin: 0; }
 
@@ -368,7 +406,7 @@ select.input { appearance: none; }
     height: auto !important;
     display: block !important;
   }
-  .app-nav, .form-col, .preview-head, .storico, .rubrica, .utenti, .costi, .avviso { display: none !important; }
+  .app-nav, .form-col, .preview-head, .storico, .rubrica, .utenti, .costi, .ritiri, .avviso { display: none !important; }
   .nuova, .preview-col, .anteprima-scroll, .print-scale, .print-area {
     display: block !important;
     margin: 0 !important;

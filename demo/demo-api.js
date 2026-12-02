@@ -94,7 +94,7 @@
   /** Il numero del documento di trasporto: obbligatorio, una riga sola. */
   const ddtValido = (v) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
 
-  /** Il peso in kg: facoltativo, 0 vuol dire «non indicato». Accetta la virgola. */
+  /** Il peso in kg: obbligatorio per le spedizioni nuove, come sul server. Accetta la virgola. */
   function pesoValido(v) {
     const n = Number(String(v ?? "").replace(",", ".").trim());
     if (!Number.isFinite(n) || n <= 0) return 0;
@@ -119,6 +119,7 @@
         numero: b.numero,
         giorno: b.giorno,
         vettore: b.vettore,
+        mittente: b.mittente,
         creatoAt: b.creatoAt,
         spedizioni: righe.length,
         colli: righe.reduce((n, r) => n + r.colli, 0),
@@ -143,10 +144,13 @@
     const conteggi = new Map();
     for (const s of db.spedizioni) {
       const giorno = giornoLocale(s.data);
-      const g = conteggi.get(giorno) || { giorno, spedizioni: 0, colli: 0, liberi: 0 };
+      const g = conteggi.get(giorno) || { giorno, spedizioni: 0, colli: 0, liberi: 0, sedi: {} };
       g.spedizioni++;
       g.colli += s.colli;
       if (!s.bordero) g.liberi++;
+      const f = (g.sedi[s.mittente] = g.sedi[s.mittente] || { spedizioni: 0, liberi: 0 });
+      f.spedizioni++;
+      if (!s.bordero) f.liberi++;
       conteggi.set(giorno, g);
     }
     return [...conteggi.values()].sort((a, b) => b.giorno.localeCompare(a.giorno)).slice(0, limite);
@@ -232,6 +236,91 @@
     return out;
   }
 
+  /* — province per località, ricerca e ritiri — */
+
+  const provinciaDi = (propria, capCitta) =>
+    propria || (db.province || {})[window.Costi.chiaveLocalita(capCitta)] || "";
+
+  const conProvincia = (r) => ({
+    ...r,
+    provinciaScritta: r.provincia,
+    provincia: provinciaDi(r.provincia, r.capCitta),
+  });
+
+  function ricordaProvincia(r) {
+    const chiave = window.Costi.chiaveLocalita(r.capCitta);
+    if (r.provincia && chiave) db.province = { ...(db.province || {}), [chiave]: r.provincia };
+  }
+
+  /** Ogni parola cercata deve comparire in almeno un campo. */
+  function corrisponde(q, campi) {
+    const testo = campi.map((c) => String(c ?? "").toLowerCase()).join(" \u0001 ");
+    return String(q || "")
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+      .every((p) => testo.includes(p));
+  }
+
+  function clienteValido(b) {
+    const testo = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+    const c = {
+      codice: testo(b.codice, 40),
+      ragione_sociale: testo(b.ragione_sociale, 160),
+      indirizzo: testo(b.indirizzo, 200),
+      cap_citta: testo(b.cap_citta, 120),
+      piva: testo(b.piva, 40),
+    };
+    if (!c.ragione_sociale) throw new Error("Manca la ragione sociale");
+    return c;
+  }
+
+  function datiAnagrafica(q) {
+    const parole = String(q || "").trim().toLowerCase();
+    const trovati = db.clienti
+      .filter((c) => corrisponde(parole, [c.ragione_sociale, c.indirizzo, c.cap_citta, c.codice, c.piva]))
+      .sort((a, b) => a.ragione_sociale.localeCompare(b.ragione_sociale, "it"));
+    return { clienti: trovati.slice(0, 300), totaleClienti: db.clienti.length, limite: 300 };
+  }
+
+  function ritiroValido(b) {
+    const testo = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+    const data = String(b.data || "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) throw new Error("Manca la data del ritiro");
+    if (!testo(b.vettore, 80)) throw new Error("Manca il vettore");
+    if (!testo(b.fornitore, 160)) throw new Error("Manca il fornitore");
+    const provincia = testo(b.provincia, 2).toUpperCase();
+    if (provincia && !/^[A-Z]{2}$/.test(provincia)) throw new Error("La provincia è una sigla di due lettere");
+    const prezzo = window.Costi.numero(b.prezzoNetto);
+    if (prezzo != null && prezzo < 0) throw new Error("Prezzo netto non valido");
+    return {
+      data,
+      vettore: testo(b.vettore, 80),
+      fornitore: testo(b.fornitore, 160),
+      indirizzo: testo(b.indirizzo, 200),
+      capCitta: testo(b.capCitta, 120),
+      provincia,
+      riferimento: testo(b.riferimento, 80),
+      colli: Math.max(1, Math.min(99, Number(b.colli) || 1)),
+      peso: pesoValido(b.peso),
+      prezzoNetto: prezzo == null ? null : Math.round(prezzo * 100) / 100,
+      note: String(b.note ?? "").trim().slice(0, 1000),
+      stato: b.stato === "ritirato" ? "ritirato" : "richiesto",
+    };
+  }
+
+  function datiRitiri(q) {
+    const ritiri = (db.ritiri || [])
+      .filter((r) => corrisponde(q, [r.numero, r.fornitore, r.indirizzo, r.capCitta, r.riferimento, r.vettore, r.note]))
+      .sort((a, b) => b.data.localeCompare(a.data) || b.id - a.id)
+      .map(conProvincia);
+    const tariffe = {};
+    for (const v of new Set(db.vettori.concat(ritiri.map((r) => r.vettore)))) {
+      tariffe[v] = (db.tariffe || {})[v] || window.Costi.TARIFFE_DEFAULT;
+    }
+    return { ritiri, tariffe, oggi: giornoLocale(new Date().toISOString()) };
+  }
+
   window.apiLocale = async (percorso, opzioni) => {
     const [rotta, query] = percorso.split("?");
     const q = new URLSearchParams(query || "").get("q") || "";
@@ -278,10 +367,14 @@
     if (rotta === "/api/spedizioni" && metodo === "GET") {
       const giorno = new URLSearchParams(query || "").get("giorno") || giornoLocale(new Date().toISOString());
       const vettore = new URLSearchParams(query || "").get("vettore") || "";
+      const mittente = new URLSearchParams(query || "").get("mittente") || "";
       return {
         giorno,
         spedizioni: db.spedizioni
-          .filter((s) => giornoLocale(s.data) === giorno && (!vettore || s.vettore === vettore))
+          .filter(
+            (s) =>
+              giornoLocale(s.data) === giorno && (!vettore || s.vettore === vettore) && (!mittente || s.mittente === mittente)
+          )
           .slice()
           .reverse(),
       };
@@ -308,6 +401,8 @@
           throw new Error("La spedizione " + r.codice + " non è della giornata del borderò.");
         if (r.vettore !== b.vettore)
           throw new Error("La spedizione " + r.codice + " è di un altro vettore (" + r.vettore + ").");
+        if (r.mittente !== b.mittente)
+          throw new Error("La spedizione " + r.codice + " parte da " + r.mittente + ", non da " + b.mittente + ".");
       }
       righe.forEach((r) => (r.bordero = numero));
       salva();
@@ -318,6 +413,9 @@
       const codici = (corpo.codici || []).map(String);
       const righe = db.spedizioni.filter((s) => codici.includes(s.codice) && !s.bordero);
       if (!righe.length) throw new Error("nessuna spedizione da inserire");
+      // Un borderò è di una sola filiale, come sul server.
+      const altra = righe.find((r) => r.mittente !== String(corpo.mittente));
+      if (altra) throw new Error("La spedizione " + altra.codice + " parte da " + altra.mittente + ", non da " + corpo.mittente + ".");
       const anno = new Date().getFullYear();
       const seq = (db.contatoreBordero[anno] || 0) + 1;
       db.contatoreBordero[anno] = seq;
@@ -327,7 +425,7 @@
         creatoAt: new Date().toISOString(),
         giorno: String(corpo.giorno || giornoLocale(new Date().toISOString())),
         vettore: String(corpo.vettore),
-        mittente: righe[0].mittente || String(corpo.mittente),
+        mittente: String(corpo.mittente),
       });
       righe.forEach((r) => (r.bordero = numero));
       salva();
@@ -350,6 +448,7 @@
       }
       const ddt = ddtValido(corpo.ddt);
       if (!ddt) throw new Error("Manca il numero DDT");
+      if (!pesoValido(corpo.peso)) throw new Error("Manca il peso in kg");
       const c = salvaDestinatario(corpo);
       Object.assign(sp, {
         vettore: String(corpo.vettore),
@@ -369,6 +468,7 @@
     if (rotta === "/api/spedizioni") {
       const ddt = ddtValido(corpo.ddt);
       if (!ddt) throw new Error("Manca il numero DDT");
+      if (!pesoValido(corpo.peso)) throw new Error("Manca il peso in kg");
       const c = salvaDestinatario(corpo);
       const anno = new Date().getFullYear();
       const seq = (db.contatore[anno] || 0) + 1;
@@ -419,7 +519,7 @@
           ddt: s.ddt,
           peso: s.peso,
           costoFattura: s.costoFattura == null ? null : s.costoFattura,
-          provincia: s.provinciaCosti || "",
+          provincia: provinciaDi(s.provinciaCosti, s.capCitta),
         }));
       const anni = new Set([new Date().getFullYear()]);
       tutte.forEach((r) => anni.add(Number(r.data.slice(0, 4))));
@@ -429,6 +529,9 @@
         anni: [...anni].sort((a, b) => b - a),
         tariffe: (db.tariffe || {})[vettore] || Costi.TARIFFE_DEFAULT,
         gasolio: (db.gasolio || {})[vettore] || {},
+        ritiri: (db.ritiri || [])
+          .filter((r) => r.vettore === vettore && Costi.nelPeriodo(r.data, anno, mese))
+          .map(conProvincia),
       };
     }
 
@@ -477,10 +580,83 @@
       if ("provincia" in corpo) {
         const sigla = String(corpo.provincia || "").trim().toUpperCase();
         if (sigla && !/^[A-Z]{2}$/.test(sigla)) throw new Error("La provincia è una sigla di due lettere");
-        sp.provinciaCosti = sigla;
+        // Come sul server: la provincia è della località, non della sola spedizione.
+        const chiave = Costi.chiaveLocalita(sp.capCitta);
+        if (chiave) {
+          db.province = db.province || {};
+          if (sigla) db.province[chiave] = sigla;
+          else delete db.province[chiave];
+          db.spedizioni.forEach((x) => {
+            if (Costi.chiaveLocalita(x.capCitta) === chiave) x.provinciaCosti = "";
+          });
+        } else sp.provinciaCosti = sigla;
       }
       salva();
       return { ok: true };
+    }
+
+    /* — anagrafica: ricerca e modifica delle righe — */
+    if (rotta === "/api/anagrafica" && metodo === "GET") return datiAnagrafica(q);
+
+    if (rotta === "/api/anagrafica" && metodo === "POST") {
+      const c = clienteValido(corpo);
+      const id = db.clienti.reduce((n, x) => Math.max(n, x.id), 0) + 1;
+      db.clienti = db.clienti.concat({ id, ...c });
+      salva();
+      return { id, ...datiAnagrafica(corpo.q) };
+    }
+
+    if (rotta.startsWith("/api/anagrafica/") && (metodo === "PUT" || metodo === "DELETE")) {
+      const id = Number(rotta.slice("/api/anagrafica/".length));
+      const i = db.clienti.findIndex((x) => x.id === id);
+      if (i === -1) throw new Error("indirizzo inesistente");
+      db.clienti = db.clienti.slice();
+      if (metodo === "DELETE") db.clienti.splice(i, 1);
+      else db.clienti[i] = { id, ...clienteValido(corpo) };
+      salva();
+      return datiAnagrafica(metodo === "DELETE" ? q : corpo.q);
+    }
+
+    /* — ricerca e ritiri, come sul server — */
+    if (rotta === "/api/storico" && metodo === "GET") {
+      return {
+        spedizioni: db.spedizioni
+          .filter((x) =>
+            corrisponde(q, [x.codice, x.ddt, x.nome, x.indirizzo, x.capCitta, x.vettore, x.bordero, x.clienteCodice, x.mittente])
+          )
+          .slice(0, 200),
+      };
+    }
+
+    if (rotta === "/api/ritiri" && metodo === "GET") return datiRitiri(q);
+
+    if (rotta === "/api/ritiri" && metodo === "POST") {
+      const r = ritiroValido(corpo);
+      const anno = new Date().getFullYear();
+      db.contatoreRitiri = db.contatoreRitiri || {};
+      const seq = (db.contatoreRitiri[anno] || 0) + 1;
+      db.contatoreRitiri[anno] = seq;
+      const numero = "RI-" + anno + "-" + String(seq).padStart(4, "0");
+      db.ritiri = db.ritiri || [];
+      db.ritiriId = (db.ritiriId || 0) + 1;
+      db.ritiri.push({ id: db.ritiriId, numero, ...r });
+      ricordaProvincia(r);
+      salva();
+      return { numero, ...datiRitiri(corpo.q) };
+    }
+
+    if (rotta.startsWith("/api/ritiri/") && (metodo === "PUT" || metodo === "DELETE")) {
+      const id = Number(rotta.slice("/api/ritiri/".length));
+      const i = (db.ritiri || []).findIndex((x) => x.id === id);
+      if (i === -1) throw new Error("ritiro inesistente");
+      if (metodo === "DELETE") db.ritiri.splice(i, 1);
+      else {
+        const r = ritiroValido(corpo);
+        db.ritiri[i] = { ...db.ritiri[i], ...r };
+        ricordaProvincia(r);
+      }
+      salva();
+      return datiRitiri(metodo === "DELETE" ? q : corpo.q);
     }
 
     throw new Error("endpoint sconosciuto: " + rotta);
