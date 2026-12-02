@@ -251,6 +251,10 @@ project/        handoff originale di Claude Design (prototipo .dc.html)
 chats/          trascrizioni della sessione di design
 ```
 
+Il server serve le pagine con script e fogli di stile versionati (`app.js?v=<impronta del contenuto>`)
+e tutti i file statici con `Cache-Control: no-cache`: dopo un aggiornamento nessuna cache, del browser o
+di un proxy, può servire il vecchio `app.js` insieme alla pagina nuova.
+
 L'interfaccia è la stessa nei due ambienti: `app/app.js` chiama `window.apiLocale` se presente,
 altrimenti il server.
 
