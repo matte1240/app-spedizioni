@@ -398,7 +398,7 @@
     const vettoreCosti = (richiesto) =>
       richiesto ||
       (db.vettori.includes(db.vettoreCosti) && db.vettoreCosti) ||
-      db.vettori.find((v) => v.trim().toUpperCase() === "TDE") ||
+      db.vettori.find((v) => /^TDE\b/i.test(String(v).trim())) ||
       db.vettori[0] ||
       "";
 

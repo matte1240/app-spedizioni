@@ -710,6 +710,9 @@ function gasolioTutti() {
 
 const elencoVettori = () => db.prepare("SELECT nome FROM vettori ORDER BY ordine, id").all().map((r) => r.nome);
 
+/** TDE è il vettore delle tariffe di partenza: in elenco può chiamarsi «TDE Trasporti». */
+const eTde = (nome) => /^TDE\b/i.test(String(nome).trim());
+
 /** Il vettore da mostrare: quello chiesto, altrimenti l'ultimo scelto, altrimenti TDE
     se c'è, altrimenti il primo dell'elenco. */
 function vettoreCosti(richiesto) {
@@ -717,7 +720,7 @@ function vettoreCosti(richiesto) {
   const vettori = elencoVettori();
   const ultimo = getImpostazione.get("vettore_costi")?.valore;
   if (ultimo && vettori.includes(ultimo)) return ultimo;
-  return vettori.find((v) => v.trim().toUpperCase() === "TDE") || vettori[0] || "";
+  return vettori.find(eTde) || vettori[0] || "";
 }
 
 /** Le spedizioni del vettore nel periodo con i dati che servono al calcolo. Il calcolo

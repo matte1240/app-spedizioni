@@ -155,7 +155,7 @@ così — conviene esportare dal gestionale prima di reimportare.
 
 La schermata **Costi** fa quello che faceva il foglio Excel «analisi costi spedizioni», sulle
 spedizioni registrate nel portale e **un vettore alla volta**: si sceglie il vettore (la schermata si
-riapre sull'ultimo scelto; la prima volta su TDE, se c'è), poi anno e mese (anche «Tutti»). Le regole
+riapre sull'ultimo scelto; la prima volta su TDE, cioè il vettore il cui nome comincia con «TDE», come «TDE Trasporti»), poi anno e mese (anche «Tutti»). Le regole
 sono quelle del foglio, in `app/costi.js`, usato sia dall'interfaccia sia dal server:
 
 - **provincia** — la sigla in fondo alla località (`33085 MANIAGO-PN`, `34074 MONFALCONE GO`).
