@@ -27,6 +27,7 @@ body { margin: 0; }
 }
 .nav-meta { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .nav-meta .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
+.nav-meta .dot-spento { background: transparent; box-shadow: inset 0 0 0 1px var(--color-accent); }
 
 /* — shared — */
 .page-title { margin: 0 0 4px; }

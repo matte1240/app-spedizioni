@@ -1117,8 +1117,65 @@ function vaiA(res, dove) {
   res.end();
 }
 
+/* — aggiornamenti in tempo reale —
+   Ogni pagina aperta tiene una connessione a /api/eventi (Server-Sent Events). Quando
+   qualcuno salva qualcosa, il server manda a tutti un avviso «cambio» con l'area
+   toccata; i dati veri le pagine li rileggono dalle solite API. L'avviso non contiene
+   dati, quindi non c'è niente da proteggere oltre alla sessione con cui ci si collega. */
+
+const ascoltatori = new Set(); // { res, token }
+
+function apriEventi(req, res, token) {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    // nginx: niente buffer, gli avvisi devono uscire subito.
+    "x-accel-buffering": "no",
+  });
+  // Se la connessione cade il browser riprova da solo dopo 3 secondi.
+  res.write("retry: 3000\n: collegato\n\n");
+  const a = { res, token };
+  ascoltatori.add(a);
+  req.on("close", () => ascoltatori.delete(a));
+}
+
+/** Avvisa tutte le pagine aperte che `area` è cambiata. `client` è la pagina che ha
+    fatto il cambio: lo ha già a schermo e l'avviso lo ignora. */
+function annuncia(area, client) {
+  if (!ascoltatori.size) return;
+  const messaggio = `event: cambio\ndata: ${JSON.stringify({ area, client: client || "" })}\n\n`;
+  for (const a of ascoltatori) a.res.write(messaggio);
+}
+
+/** L'area di una scrittura, dal suo indirizzo: /api/costi/tariffe → costi, … */
+function areaDi(percorso) {
+  const pezzo = percorso.split("/")[2] || "";
+  return { clienti: "anagrafica", sedi: "elenchi", vettori: "elenchi" }[pezzo] || pezzo;
+}
+
+// Scritture che riguardano solo chi le fa: nessun altro deve rileggere niente.
+const SCRITTURE_PERSONALI = new Set(["/api/login", "/api/logout", "/api/mittente", "/api/costi/vettore"]);
+
+// Ogni 25 secondi una riga vuota tiene aperta la connessione attraverso i proxy, e chi
+// non ha più una sessione valida (uscito, password cambiata, utente rimosso) viene staccato.
+setInterval(() => {
+  for (const a of ascoltatori) {
+    if (!utenteDellaSessione(a.token)) {
+      ascoltatori.delete(a);
+      a.res.end();
+    } else a.res.write(": ping\n\n");
+  }
+}, 25000).unref();
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
+  // A risposta inviata: se era una scrittura andata a buon fine, lo si dice a tutti.
+  if (req.method !== "GET" && url.pathname.startsWith("/api/") && !SCRITTURE_PERSONALI.has(url.pathname)) {
+    res.on("finish", () => {
+      if (res.statusCode < 400) annuncia(areaDi(url.pathname), String(req.headers["x-client"] || "").slice(0, 40));
+    });
+  }
   try {
     // Serve al HEALTHCHECK del container, che non ha una sessione: non espone dati.
     if (url.pathname === "/api/salute" && req.method === "GET") {
@@ -1151,6 +1208,10 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === "/login") return servi(res, "/login.html");
       if (PUBBLICI.has(url.pathname)) return servi(res, url.pathname);
       return vaiA(res, "/login");
+    }
+
+    if (url.pathname === "/api/eventi" && req.method === "GET") {
+      return apriEventi(req, res, cookie(req, COOKIE_SESSIONE));
     }
 
     // Chi è già dentro non ha motivo di rivedere il modulo di accesso.

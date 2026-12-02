@@ -147,6 +147,25 @@ node demo/build.mjs [percorso/anagrafica.csv]
   password), se ne cambia il nome o la password, lo si elimina. Tutti hanno gli stessi permessi;
   vedi [Accesso](#accesso).
 
+## Aggiornamenti in tempo reale
+
+Quando qualcuno salva qualcosa (spedizioni, borderò, ritiri, anagrafica, tariffe, sedi, vettori,
+utenti), le pagine aperte dagli altri si aggiornano da sole in un secondo circa, senza ricaricare.
+Ogni pagina tiene aperta una connessione a `/api/eventi` (*Server-Sent Events*, nessuna dipendenza):
+il server manda solo un avviso con l'area cambiata, e la pagina rilegge i dati della schermata aperta
+dalle solite API. Il pallino accanto al nome utente è pieno quando gli aggiornamenti arrivano, vuoto
+quando la connessione è caduta: il browser riprova da solo e, appena ricollegato, rilegge tutto.
+
+Quello che si sta facendo non si perde: i moduli in compilazione, la sede scelta, le ricerche e le
+spunte del borderò restano come sono (nel borderò si aggiungono spuntate solo le spedizioni nuove).
+Se si sta scrivendo in un campo che si salva uscendone (costo fattura, provincia, gasolio, data),
+l'aggiornamento aspetta che se ne esca. Chi salva non rilegge i propri cambi: li ha già a schermo.
+
+Dietro un proxy la connessione deve passare senza buffer: con nginx il server manda già
+`X-Accel-Buffering: no`; se gli aggiornamenti arrivano in ritardo, nel blocco `location` aggiungere
+`proxy_buffering off;` e `proxy_read_timeout 1h;`. Ogni 25 secondi il server manda una riga vuota per
+tenere viva la connessione, e stacca chi non ha più una sessione valida.
+
 ## Anagrafica che si scrive da sola
 
 In anagrafica **ogni riga è un indirizzo di consegna, non un cliente**: lo stesso cliente con tre
@@ -304,6 +323,7 @@ altrimenti il server.
 | ------ | ----------------- | ------------------------------------------------------------ |
 | POST   | `/api/login`      | `{ utente, password }` — apre la sessione (cookie `sessione`)   |
 | POST   | `/api/logout`     | chiude la sessione                                             |
+| GET    | `/api/eventi`     | avvisi in tempo reale (`text/event-stream`): `event: cambio`, `data: { area, client }` |
 | GET    | `/api/salute`     | stato del servizio per l'`HEALTHCHECK`: non richiede sessione   |
 | GET    | `/api/utenti`     | elenco degli utenti (senza password)                           |
 | POST   | `/api/utenti`     | `{ utente, nome, password }` — crea un utente (409 se esiste)   |

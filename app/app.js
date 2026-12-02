@@ -96,10 +96,17 @@ function segnala(dove, testo) {
   stato.messaggio = testo;
 }
 
+/** Identifica questa pagina negli avvisi in tempo reale: i cambi fatti da qui sono già a
+    schermo e non vanno riletti. */
+const ID_PAGINA = Math.random().toString(36).slice(2, 12);
+
 async function api(path, opzioni) {
   // L'ambiente di prova (demo/) sostituisce il backend con uno locale al browser.
   if (window.apiLocale) return window.apiLocale(path, opzioni);
-  const res = await fetch(path, { headers: { "content-type": "application/json" }, ...opzioni });
+  const res = await fetch(path, {
+    headers: { "content-type": "application/json", "x-client": ID_PAGINA },
+    ...opzioni,
+  });
   // Sessione finita (scaduta, chiusa altrove): si torna al modulo di accesso.
   if (res.status === 401) {
     tornaAlLogin();
@@ -1270,16 +1277,24 @@ function vaiA(tab) {
   if (tab === "storico") cercaStorico(true);
 }
 
-async function caricaGiornata() {
+/** Carica le spedizioni della giornata. Con `conserva` (aggiornamento in tempo reale) le
+    spunte già messe restano: si aggiungono solo le spedizioni nuove, come all'apertura. */
+async function caricaGiornata(conserva) {
   try {
     const r = await api(
       `/api/spedizioni?giorno=${encodeURIComponent(stato.bGiorno)}&vettore=${encodeURIComponent(
         stato.bVettore
       )}&mittente=${encodeURIComponent(stato.bSede)}`
     );
+    const prima = new Set(stato.bSpedizioni.map((x) => x.codice));
+    const libere = r.spedizioni.filter((x) => !x.bordero).map((x) => x.codice);
     stato.bSpedizioni = r.spedizioni;
-    // Con un borderò aperto la spunta parte vuota: si aggiunge solo quello che si sceglie.
-    stato.bSel = stato.bAperto ? [] : r.spedizioni.filter((s) => !s.bordero).map((s) => s.codice);
+    if (conserva) {
+      stato.bSel = libere.filter((c) => stato.bSel.includes(c) || (!stato.bAperto && !prima.has(c)));
+    } else {
+      // Con un borderò aperto la spunta parte vuota: si aggiunge solo quello che si sceglie.
+      stato.bSel = stato.bAperto ? [] : libere;
+    }
     render();
   } catch (err) {
     console.error(err);
@@ -2850,6 +2865,122 @@ function mostraUtente() {
 const bottoneEsci = document.getElementById("esci");
 if (bottoneEsci) bottoneEsci.addEventListener("click", esci);
 
+/* — aggiornamenti in tempo reale —
+   Il server avvisa (Server-Sent Events, /api/eventi) quando qualcuno salva qualcosa: la
+   pagina rilegge i dati della schermata aperta. I moduli in compilazione non si toccano:
+   i loro valori stanno nello stato e il ridisegno li rimette uguali. */
+
+/** Campi il cui valore si salva solo uscendo dal campo: se ci si è scritto qualcosa, un
+    ridisegno lo cancellerebbe, quindi l'aggiornamento aspetta che se ne esca. */
+function campoNonSalvato() {
+  const el = document.activeElement;
+  if (!el || !view.contains(el) || el.tagName !== "INPUT") return false;
+  const salvaInUscita = el.dataset.cfatt || el.dataset.cprov || el.id === "c-gasolio" || el.type === "date";
+  return !!salvaInUscita && el.value !== el.defaultValue;
+}
+
+let timerAggiorna = null;
+let aggiornaInAttesa = false;
+
+function programmaAggiornamento() {
+  clearTimeout(timerAggiorna);
+  // Più salvataggi ravvicinati (un borderò, un'importazione) diventano una lettura sola.
+  timerAggiorna = setTimeout(aggiornaDaRemoto, 300);
+}
+
+async function aggiornaDaRemoto() {
+  if (campoNonSalvato()) {
+    aggiornaInAttesa = true;
+    return;
+  }
+  aggiornaInAttesa = false;
+  try {
+    const s = await api("/api/stato?q=" + encodeURIComponent(stato.cerca));
+    // Solo gli elenchi condivisi: sede scelta, ricerca del modulo e testi in modifica restano.
+    stato.storico = s.storico;
+    stato.bordero = s.bordero || [];
+    stato.giornate = s.giornate || [];
+    stato.prossimoCodice = s.prossimoCodice;
+    stato.totaleClienti = s.totaleClienti;
+    if (s.formato === 2 || s.formato === 4) stato.formato = s.formato;
+    if (s.utenti) stato.utenti = s.utenti;
+    // Sedi e vettori: il testo della pagina Anagrafica si aggiorna solo se non lo si sta cambiando.
+    if (stato.sediTesto === stato.sedi.join("\n")) stato.sediTesto = s.sedi.join("\n");
+    if (stato.vettoriTesto === stato.vettori.join("\n")) stato.vettoriTesto = s.vettori.join("\n");
+    stato.sedi = s.sedi;
+    stato.vettori = s.vettori;
+    if (!s.vettori.includes(stato.vettore)) stato.vettore = s.vettori[0] || "";
+    if (!s.vettori.includes(stato.bVettore)) stato.bVettore = s.vettori[0] || "";
+    if (!s.sedi.includes(stato.bSede)) stato.bSede = s.mittente || s.sedi[0] || "";
+  } catch (err) {
+    console.error(err);
+    return;
+  }
+  if (stato.tab === "storico") cercaStorico(true);
+  if (stato.tab === "costi") caricaCosti();
+  if (stato.tab === "ritiri") caricaRitiri();
+  if (stato.tab === "rubrica") caricaAnagrafica();
+  if (stato.tab === "bordero") {
+    if (stato.bAperto) {
+      try {
+        stato.bAperto = await api("/api/bordero?numero=" + encodeURIComponent(stato.bAperto.numero));
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    return caricaGiornata(true);
+  }
+  render();
+}
+
+// Uscendo dal campo che bloccava l'aggiornamento, lo si recupera.
+view.addEventListener("focusout", () => {
+  if (aggiornaInAttesa) setTimeout(() => aggiornaInAttesa && programmaAggiornamento(), 50);
+});
+
+/** Il pallino accanto al nome utente: pieno se gli aggiornamenti arrivano, vuoto se no. */
+function segnalaCollegamento(attivo) {
+  const dot = document.querySelector(".nav-meta .dot");
+  if (!dot) return;
+  dot.classList.toggle("dot-spento", !attivo);
+  dot.title = attivo ? "Aggiornamenti in tempo reale attivi" : "Aggiornamenti in tempo reale non disponibili: riprovo…";
+}
+
+function ascoltaCambi() {
+  if (window.apiLocale || typeof EventSource === "undefined") return;
+  let giaCollegato = false;
+  const fonte = new EventSource("/api/eventi");
+  fonte.addEventListener("open", () => {
+    segnalaCollegamento(true);
+    // Dopo un'interruzione si rilegge: nel frattempo qualcuno può aver salvato.
+    if (giaCollegato) programmaAggiornamento();
+    giaCollegato = true;
+  });
+  fonte.addEventListener("cambio", (e) => {
+    let d = {};
+    try {
+      d = JSON.parse(e.data);
+    } catch {
+      /* avviso illeggibile: si aggiorna comunque */
+    }
+    if (d.client !== ID_PAGINA) programmaAggiornamento();
+  });
+  fonte.addEventListener("error", () => {
+    segnalaCollegamento(false);
+    if (fonte.readyState !== EventSource.CLOSED) return; // il browser riprova da solo
+    // Chiusa per davvero (sessione scaduta o server giù): si controlla la sessione, che
+    // riporta al login se serve, e si riprova fra qualche secondo.
+    setTimeout(async () => {
+      try {
+        await api("/api/stato");
+        ascoltaCambi();
+      } catch {
+        setTimeout(ascoltaCambi, 10000);
+      }
+    }, 5000);
+  });
+}
+
 async function avvia() {
   // Nell'ambiente di prova non c'è un server: accesso e utenti non hanno senso.
   if (window.apiLocale) document.querySelectorAll(".solo-server").forEach((el) => el.remove());
@@ -2864,6 +2995,7 @@ async function avvia() {
   const tab = ["nuova", "storico", "ritiri", "costi", "rubrica", "bordero", "utenti"];
   const hash = location.hash.replace("#", "");
   vaiA(tab.includes(hash) && !(hash === "utenti" && window.apiLocale) ? hash : "nuova");
+  ascoltaCambi();
 }
 
 avvia();
