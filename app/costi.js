@@ -12,6 +12,8 @@
    Rispetto al foglio c'è un ripiego: se la sigla manca («33100 Udine») la provincia
    si ricava dalle prime due cifre del CAP.
 
+   Le tariffe sono di un vettore: ogni vettore ha la sua tabella, e parte da questa.
+
    Il file gira nel browser (window.Costi) e in Node (require), così server, demo e
    interfaccia usano un'unica versione delle regole. */
 (function (radice, fabbrica) {
@@ -29,7 +31,7 @@
   const SCAGLIONE_KG = 100;
   const DA_DEFINIRE = "DA DEFINIRE";
 
-  /** Le tariffe del foglio Tariffe, nell'ordine delle fasce. */
+  /** Le tariffe del foglio Tariffe, nell'ordine delle fasce: il punto di partenza di ogni vettore. */
   const TARIFFE_DEFAULT = {
     zone: [
       { nome: "Friuli", province: ["UD", "PN", "GO", "TS"], tariffe: [7.5, 10, 12, 14, 12] },
@@ -66,26 +68,6 @@
     else if (s.includes(",")) s = s.replace(",", ".");
     const n = Number(s);
     return Number.isFinite(n) ? n : null;
-  }
-
-  /** Una data in YYYY-MM-DD: accetta gg/mm/aaaa, aaaa-mm-gg e il numero seriale di Excel. */
-  function data(v) {
-    const s = String(v ?? "").trim();
-    if (!s) return "";
-    const p = (n) => String(n).padStart(2, "0");
-    let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-    if (m) return `${m[1]}-${p(m[2])}-${p(m[3])}`;
-    m = s.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})/);
-    if (m) {
-      const anno = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
-      return `${anno}-${p(m[2])}-${p(m[1])}`;
-    }
-    // Seriale di Excel: giorni dal 30/12/1899.
-    if (/^\d{5}(\.\d+)?$/.test(s)) {
-      const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(s)) * 86400000);
-      return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
-    }
-    return "";
   }
 
   /** La sigla di provincia in fondo alla località, se staccata dal resto
@@ -234,97 +216,6 @@
     return (tuttiAnni || Number(m[1]) === Number(anno)) && (tuttiMesi || Number(m[2]) === Number(mese));
   }
 
-  /* — tabulato del gestionale — */
-
-  function dividiRiga(riga, sep) {
-    const campi = [];
-    let corrente = "";
-    let virgolette = false;
-    for (let i = 0; i < riga.length; i++) {
-      const c = riga[i];
-      if (c === '"') {
-        if (virgolette && riga[i + 1] === '"') {
-          corrente += '"';
-          i++;
-        } else virgolette = !virgolette;
-      } else if (c === sep && !virgolette) {
-        campi.push(corrente);
-        corrente = "";
-      } else corrente += c;
-    }
-    campi.push(corrente);
-    return campi.map((c) => c.trim());
-  }
-
-  const COLONNE_TABULATO = {
-    ddt: /^(num\.? ?doc\.?|n\.? ?doc\.?|numero ?(doc(umento)?|ddt)|n\.? ?ddt|ddt|documento)$/,
-    data: /^(data|data ?doc\.?|data ?(ddt|documento|spedizione))$/,
-    nome: /^(ragione ?sociale|cliente|destinatario|denominazione|nome)$/,
-    capCitta: /^(citt[àa]|cap ?\/? ?citt[àa]'?|localit[àa]|comune|destinazione)$/,
-    provincia: /^(prov\.?|provincia)$/,
-    peso: /^(peso|peso ?kg|peso ?\(kg\)|kg)$/,
-    costoFattura: /^(costo ?(inserito|fattura|fatturato|vettore|reale)|importo( ?fattura)?)$/,
-  };
-
-  /** Il tabulato DDT esportato dal gestionale (o le righe copiate dal foglio Spedizioni):
-      servono almeno le colonne Città e Peso, riconosciute dall'intestazione. */
-  function parseTabulato(testo) {
-    const righe = String(testo || "")
-      .replace(/^﻿/, "")
-      .split(/\r?\n/)
-      .filter((r) => r.trim());
-    if (!righe.length) return { righe: [], errore: "" };
-
-    // L'intestazione può non essere la prima riga (il foglio ha un titolo sopra).
-    let iTesta = -1;
-    let sep = "\t";
-    let mappa = {};
-    for (let i = 0; i < Math.min(righe.length, 10) && iTesta === -1; i++) {
-      for (const s of ["\t", ";", ","]) {
-        const intest = dividiRiga(righe[i], s).map((c) =>
-          c.toLowerCase().replace(/[€]/g, "").replace(/\s+/g, " ").trim()
-        );
-        const m = {};
-        for (const [campo, re] of Object.entries(COLONNE_TABULATO)) {
-          const k = intest.findIndex((c) => re.test(c));
-          if (k !== -1) m[campo] = k;
-        }
-        if (m.capCitta !== undefined && m.peso !== undefined) {
-          iTesta = i;
-          sep = s;
-          mappa = m;
-          break;
-        }
-      }
-    }
-    if (iTesta === -1) {
-      return {
-        righe: [],
-        errore: "Intestazione non riconosciuta: servono almeno le colonne «Città» e «Peso kg» (meglio anche «Num.Doc.», «Data Doc.» e «Ragione Sociale»).",
-      };
-    }
-
-    const out = [];
-    for (const riga of righe.slice(iTesta + 1)) {
-      const campi = dividiRiga(riga, sep);
-      const val = (campo) => (mappa[campo] !== undefined ? campi[mappa[campo]] || "" : "");
-      const nome = val("nome");
-      const capCitta = val("capCitta");
-      const peso = numero(val("peso"));
-      if (!nome && !capCitta && peso == null) continue;
-      out.push({
-        ddt: val("ddt").trim(),
-        data: data(val("data")),
-        nome,
-        capCitta,
-        provincia: val("provincia"),
-        peso: peso && peso > 0 ? peso : 0,
-        costoFattura: numero(val("costoFattura")),
-      });
-    }
-    return { righe: out, errore: out.length ? "" : "Nessuna riga sotto l'intestazione." };
-  }
-
   /* — tariffe — */
 
   /** Controlla e ripulisce le tariffe scritte nella schermata. Lancia un Error leggibile. */
@@ -394,14 +285,12 @@
     TARIFFE_DEFAULT,
     MESI,
     numero,
-    data,
     siglaFinale,
     zonaDi,
     fasciaDi,
     calcolaRiga,
     riepiloga,
     nelPeriodo,
-    parseTabulato,
     validaTariffe,
     csv,
   };

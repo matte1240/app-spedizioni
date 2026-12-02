@@ -682,39 +682,57 @@ function stato(q, utente) {
 
 /* — costi di spedizione — */
 
-/** Le tariffe salvate, oppure quelle del foglio Excel se nessuno le ha ancora cambiate. */
-function tariffeCorrenti() {
+/* Si lavora su un vettore alla volta: tariffe e gasolio sono quelli della sua fattura,
+   salvati per vettore. */
+
+const chiaveTariffe = (vettore) => "tariffe:" + vettore;
+
+/** Le tariffe del vettore, oppure quelle del foglio Excel se non sono ancora state cambiate. */
+function tariffeDi(vettore) {
   try {
-    const salvate = getImpostazione.get("tariffe")?.valore;
+    const salvate = getImpostazione.get(chiaveTariffe(vettore))?.valore;
     if (salvate) return Costi.validaTariffe(JSON.parse(salvate));
   } catch (e) {
-    console.error("tariffe salvate non valide, uso quelle predefinite:", e.message);
+    console.error(`tariffe di ${vettore} non valide, uso quelle predefinite:`, e.message);
   }
   return Costi.TARIFFE_DEFAULT;
 }
 
-/** Il gasolio di ogni mese, { "2026-09": 144, … }. */
-function gasolioMesi() {
+/** Il gasolio di tutti i vettori, { "TDE": { "2026-09": 144 }, … }. */
+function gasolioTutti() {
   try {
-    return JSON.parse(getImpostazione.get("gasolio")?.valore || "{}") || {};
+    const g = JSON.parse(getImpostazione.get("gasolio")?.valore || "{}");
+    return g && typeof g === "object" ? g : {};
   } catch {
     return {};
   }
 }
 
-/** Le spedizioni del periodo con i dati che servono al calcolo. Il calcolo lo fa
-    l'interfaccia, con le stesse regole (app/costi.js). */
+const elencoVettori = () => db.prepare("SELECT nome FROM vettori ORDER BY ordine, id").all().map((r) => r.nome);
+
+/** Il vettore da mostrare: quello chiesto, altrimenti l'ultimo scelto, altrimenti TDE
+    se c'è, altrimenti il primo dell'elenco. */
+function vettoreCosti(richiesto) {
+  if (richiesto) return richiesto;
+  const vettori = elencoVettori();
+  const ultimo = getImpostazione.get("vettore_costi")?.valore;
+  if (ultimo && vettori.includes(ultimo)) return ultimo;
+  return vettori.find((v) => v.trim().toUpperCase() === "TDE") || vettori[0] || "";
+}
+
+/** Le spedizioni del vettore nel periodo con i dati che servono al calcolo. Il calcolo
+    lo fa l'interfaccia, con le stesse regole (app/costi.js). */
 function datiCosti({ anno, mese, vettore }) {
+  const v = vettoreCosti(vettore);
   const tutte = db
     .prepare(
-      `SELECT codice, creato_at, vettore, destinatario, cap_citta, ddt, peso, costo_fattura, provincia_costi
-       FROM spedizioni ORDER BY creato_at, id`
+      `SELECT codice, creato_at, destinatario, cap_citta, ddt, peso, costo_fattura, provincia_costi
+       FROM spedizioni WHERE vettore = ? ORDER BY creato_at, id`
     )
-    .all()
+    .all(v)
     .map((r) => ({
       codice: r.codice,
       data: giornoLocale(r.creato_at),
-      vettore: r.vettore,
       nome: r.destinatario,
       capCitta: r.cap_citta,
       ddt: r.ddt,
@@ -725,10 +743,11 @@ function datiCosti({ anno, mese, vettore }) {
   const anni = new Set([new Date().getFullYear()]);
   for (const r of tutte) anni.add(Number(r.data.slice(0, 4)));
   return {
-    spedizioni: tutte.filter((r) => Costi.nelPeriodo(r.data, anno, mese) && (!vettore || r.vettore === vettore)),
+    vettore: v,
+    spedizioni: tutte.filter((r) => Costi.nelPeriodo(r.data, anno, mese)),
     anni: [...anni].sort((a, b) => b - a),
-    tariffe: tariffeCorrenti(),
-    gasolio: gasolioMesi(),
+    tariffe: tariffeDi(v),
+    gasolio: gasolioTutti()[v] || {},
   };
 }
 
@@ -736,7 +755,7 @@ function datiCosti({ anno, mese, vettore }) {
 function periodo(sp) {
   const anno = sp.get("anno") === "tutti" ? "tutti" : Number(sp.get("anno")) || new Date().getFullYear();
   const m = Number(sp.get("mese"));
-  return { anno, mese: m >= 1 && m <= 12 ? m : "tutti", vettore: sp.get("vettore") || "" };
+  return { anno, mese: m >= 1 && m <= 12 ? m : "tutti", vettore: String(sp.get("vettore") || "").trim() };
 }
 
 /* — HTTP — */
@@ -992,8 +1011,17 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, datiCosti(periodo(url.searchParams)));
     }
 
+    if (url.pathname === "/api/costi/vettore" && req.method === "POST") {
+      const { vettore } = JSON.parse((await leggiCorpo(req, 4 * 1024)) || "{}");
+      if (!vettore) return json(res, 400, { errore: "vettore mancante" });
+      setImpostazione.run("vettore_costi", String(vettore));
+      return json(res, 200, { vettore: String(vettore) });
+    }
+
     if (url.pathname === "/api/costi/tariffe" && req.method === "POST") {
       const b = JSON.parse((await leggiCorpo(req, 256 * 1024)) || "{}");
+      const vettore = String(b.vettore || "").trim();
+      if (!vettore) return json(res, 400, { errore: "Le tariffe sono di un vettore: manca quale" });
       let tariffe;
       try {
         // «ripristina»: si torna alle tariffe del foglio Excel.
@@ -1001,24 +1029,28 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return json(res, 400, { errore: e.message });
       }
-      setImpostazione.run("tariffe", JSON.stringify(tariffe));
+      setImpostazione.run(chiaveTariffe(vettore), JSON.stringify(tariffe));
       return json(res, 200, { tariffe });
     }
 
     if (url.pathname === "/api/costi/gasolio" && req.method === "POST") {
       const b = JSON.parse((await leggiCorpo(req, 4 * 1024)) || "{}");
+      const vettore = String(b.vettore || "").trim();
       const anno = Number(b.anno);
       const mese = Number(b.mese);
+      if (!vettore) return json(res, 400, { errore: "Il gasolio è di un vettore: manca quale" });
       if (!Number.isInteger(anno) || anno < 2000 || anno > 2100 || !(mese >= 1 && mese <= 12)) {
         return json(res, 400, { errore: "Il gasolio si indica per un mese preciso" });
       }
       const importo = Costi.numero(b.importo);
       if (importo != null && (importo < 0 || importo > 1e7)) return json(res, 400, { errore: "Importo non valido" });
-      const mesi = gasolioMesi();
+      const tutti = gasolioTutti();
+      const mesi = tutti[vettore] || {};
       const chiave = `${anno}-${String(mese).padStart(2, "0")}`;
       if (importo) mesi[chiave] = Math.round(importo * 100) / 100;
       else delete mesi[chiave];
-      setImpostazione.run("gasolio", JSON.stringify(mesi));
+      tutti[vettore] = mesi;
+      setImpostazione.run("gasolio", JSON.stringify(tutti));
       return json(res, 200, { gasolio: mesi });
     }
 

@@ -394,19 +394,26 @@
 
     /* — costi: stesse regole del server, in app/costi.js — */
     const Costi = window.Costi;
+    // Un vettore alla volta: tariffe e gasolio sono salvati per vettore, come sul server.
+    const vettoreCosti = (richiesto) =>
+      richiesto ||
+      (db.vettori.includes(db.vettoreCosti) && db.vettoreCosti) ||
+      db.vettori.find((v) => v.trim().toUpperCase() === "TDE") ||
+      db.vettori[0] ||
+      "";
+
     if (rotta === "/api/costi" && metodo === "GET") {
       const p = new URLSearchParams(query || "");
       const anno = p.get("anno") === "tutti" ? "tutti" : Number(p.get("anno")) || new Date().getFullYear();
       const m = Number(p.get("mese"));
       const mese = m >= 1 && m <= 12 ? m : "tutti";
-      const vettore = p.get("vettore") || "";
+      const vettore = vettoreCosti(p.get("vettore") || "");
       const tutte = db.spedizioni
-        .slice()
+        .filter((s) => s.vettore === vettore)
         .reverse()
         .map((s) => ({
           codice: s.codice,
           data: giornoLocale(s.data),
-          vettore: s.vettore,
           nome: s.nome,
           capCitta: s.capCitta,
           ddt: s.ddt,
@@ -417,31 +424,45 @@
       const anni = new Set([new Date().getFullYear()]);
       tutte.forEach((r) => anni.add(Number(r.data.slice(0, 4))));
       return {
-        spedizioni: tutte.filter((r) => Costi.nelPeriodo(r.data, anno, mese) && (!vettore || r.vettore === vettore)),
+        vettore,
+        spedizioni: tutte.filter((r) => Costi.nelPeriodo(r.data, anno, mese)),
         anni: [...anni].sort((a, b) => b - a),
-        tariffe: db.tariffe || Costi.TARIFFE_DEFAULT,
-        gasolio: db.gasolio || {},
+        tariffe: (db.tariffe || {})[vettore] || Costi.TARIFFE_DEFAULT,
+        gasolio: (db.gasolio || {})[vettore] || {},
       };
     }
 
-    if (rotta === "/api/costi/tariffe" && metodo === "POST") {
-      db.tariffe = corpo.ripristina ? Costi.TARIFFE_DEFAULT : Costi.validaTariffe(corpo);
+    if (rotta === "/api/costi/vettore" && metodo === "POST") {
+      db.vettoreCosti = String(corpo.vettore || "");
       salva();
-      return { tariffe: db.tariffe };
+      return { vettore: db.vettoreCosti };
+    }
+
+    if (rotta === "/api/costi/tariffe" && metodo === "POST") {
+      const vettore = String(corpo.vettore || "").trim();
+      if (!vettore) throw new Error("Le tariffe sono di un vettore: manca quale");
+      const tariffe = corpo.ripristina ? Costi.TARIFFE_DEFAULT : Costi.validaTariffe(corpo);
+      db.tariffe = { ...(db.tariffe || {}), [vettore]: tariffe };
+      salva();
+      return { tariffe };
     }
 
     if (rotta === "/api/costi/gasolio" && metodo === "POST") {
+      const vettore = String(corpo.vettore || "").trim();
       const anno = Number(corpo.anno);
       const mese = Number(corpo.mese);
+      if (!vettore) throw new Error("Il gasolio è di un vettore: manca quale");
       if (!anno || !(mese >= 1 && mese <= 12)) throw new Error("Il gasolio si indica per un mese preciso");
       const importo = Costi.numero(corpo.importo);
       if (importo != null && importo < 0) throw new Error("Importo non valido");
       db.gasolio = db.gasolio || {};
+      const mesi = db.gasolio[vettore] || {};
       const chiave = anno + "-" + String(mese).padStart(2, "0");
-      if (importo) db.gasolio[chiave] = Math.round(importo * 100) / 100;
-      else delete db.gasolio[chiave];
+      if (importo) mesi[chiave] = Math.round(importo * 100) / 100;
+      else delete mesi[chiave];
+      db.gasolio[vettore] = mesi;
       salva();
-      return { gasolio: db.gasolio };
+      return { gasolio: mesi };
     }
 
     if (rotta.startsWith("/api/costi/spedizioni/") && metodo === "PUT") {

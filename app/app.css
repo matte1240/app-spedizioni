@@ -301,9 +301,7 @@ select.input { appearance: none; }
 .costi-filtri { display: flex; align-items: flex-end; gap: 16px 20px; flex-wrap: wrap; }
 .costi-filtri select.input { min-width: 120px; }
 .costi-esporta { margin-left: auto; }
-.costi-tabulato { display: flex; flex-direction: column; gap: 10px; max-width: 900px; }
-.costi-tabulato-riga { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; }
-.costi-errore, .costi-avviso { color: #d9b384; }
+.costi-avviso { color: #d9b384; }
 .costi-avviso {
   margin: 0; font-size: 13px; padding: 10px 14px;
   border: 1px solid color-mix(in srgb, #d9b384 45%, transparent);

@@ -44,16 +44,11 @@ const stato = {
   uModifica: null, // { id, nome, password }
   // costi
   cVista: "analisi", // "analisi" o "tariffe"
-  cOrigine: "portale", // "portale" (spedizioni registrate qui) o "tabulato" (incollato dal gestionale)
   cAnno: null, // numero o "tutti"; parte dall'anno corrente
   cMese: null, // 1-12 o "tutti"; parte dal mese corrente
-  cVettore: "", // vuoto = tutti
-  cDati: null, // { spedizioni, anni, tariffe, gasolio } dal server
+  cVettore: "", // vuoto finché il server non propone l'ultimo usato
+  cDati: null, // { vettore, spedizioni, anni, tariffe, gasolio } dal server
   cFiltro: "tutte", // dettaglio: "tutte" o "controllare"
-  cTabTesto: "",
-  cTabIncolla: false, // con un tabulato già letto: mostra di nuovo il campo per incollarne un altro
-  cTabRighe: [], // righe del tabulato già lette, con le correzioni fatte a mano
-  cTabErrore: "",
   cBozza: null, // tariffe in modifica
 };
 
@@ -1591,9 +1586,8 @@ window.addEventListener("afterprint", () => {
 
 /* — costi —
    Le regole di calcolo stanno in costi.js (window.Costi), le stesse del foglio Excel
-   «analisi costi spedizioni»: qui solo schermata, filtri e salvataggi. */
-
-const CHIAVE_TABULATO = "etichette-costi-tabulato";
+   «analisi costi spedizioni»: qui solo schermata, filtri e salvataggi. Si lavora su un
+   vettore alla volta: tariffe e gasolio sono quelli della sua fattura. */
 
 const euro = (n) =>
   n == null || !Number.isFinite(Number(n))
@@ -1624,16 +1618,11 @@ function gasolioPeriodo() {
   return tot;
 }
 
-/** Le spedizioni del periodo con zona, fascia, tariffa e costo calcolati. */
+/** Le spedizioni del vettore nel periodo, con zona, fascia, tariffa e costo calcolati. */
 function righeCosti() {
   const d = stato.cDati;
   if (!d) return [];
-  if (stato.cOrigine === "tabulato") {
-    return stato.cTabRighe
-      .filter((r) => Costi.nelPeriodo(r.data, stato.cAnno, stato.cMese))
-      .map((r) => ({ ...Costi.calcolaRiga(r, d.tariffe), chiave: "t" + r.id }));
-  }
-  return d.spedizioni.map((r) => ({ ...Costi.calcolaRiga(r, d.tariffe), chiave: r.codice }));
+  return d.spedizioni.map((r) => Costi.calcolaRiga(r, d.tariffe));
 }
 
 const daControllare = (r) => r.zona === Costi.DA_DEFINIRE || r.pesoMancante;
@@ -1645,9 +1634,9 @@ function htmlCosti() {
   <div class="costi">
     <div class="costi-testa">
       <div>
-        <h2 class="page-title">Costi spedizioni</h2>
-        <p class="page-sub text-muted">Costo di ogni spedizione in base a zona e peso, con il riepilogo per fascia e per
-        zona e il totale da confrontare con la fattura del vettore.</p>
+        <h2 class="page-title">Costi spedizioni${d ? " · " + esc(d.vettore) : ""}</h2>
+        <p class="page-sub text-muted">Costo delle spedizioni registrate nel portale per il vettore scelto, in base a zona
+        e peso, con il riepilogo per fascia e per zona e il totale da confrontare con la sua fattura.</p>
       </div>
       <div class="chips">
         <button class="chip" type="button" aria-pressed="${stato.cVista === "analisi"}" data-cvista="analisi">Analisi</button>
@@ -1657,31 +1646,36 @@ function htmlCosti() {
     ${
       !d
         ? `<p class="empty-state text-muted">Caricamento…</p>`
-        : stato.cVista === "tariffe"
-        ? htmlTariffe()
-        : htmlAnalisiCosti()
+        : `${htmlFiltriCosti()}${stato.cVista === "tariffe" ? htmlTariffe() : htmlAnalisiCosti()}`
     }
   </div>`;
 }
 
 function htmlFiltriCosti() {
-  const anni = new Set(stato.cDati.anni || []);
-  if (stato.cOrigine === "tabulato") {
-    for (const r of stato.cTabRighe) if (r.data) anni.add(Number(r.data.slice(0, 4)));
-  }
+  const d = stato.cDati;
+  const anni = new Set(d.anni || []);
   if (stato.cAnno !== "tutti") anni.add(stato.cAnno);
   const opzione = (valore, testo, scelto) =>
     `<option value="${esc(valore)}"${String(valore) === String(scelto) ? " selected" : ""}>${esc(testo)}</option>`;
+  // Un vettore tolto dall'elenco ma con spedizioni registrate resta sceglibile.
+  const vettori = stato.vettori.includes(d.vettore) ? stato.vettori : stato.vettori.concat(d.vettore);
+  const analisi = stato.cVista === "analisi";
   return `
     <div class="costi-filtri">
       <div class="field">
-        <label>Spedizioni</label>
+        <label>Vettore</label>
         <div class="chips">
-          <button class="chip" type="button" aria-pressed="${stato.cOrigine === "portale"}" data-corigine="portale">Registrate nel portale</button>
-          <button class="chip" type="button" aria-pressed="${stato.cOrigine === "tabulato"}" data-corigine="tabulato">Tabulato del gestionale</button>
+          ${vettori
+            .map(
+              (v) =>
+                `<button class="chip" type="button" aria-pressed="${v === d.vettore}" data-cvettore="${esc(v)}">${esc(v)}</button>`
+            )
+            .join("")}
         </div>
       </div>
-      <div class="field">
+      ${
+        analisi
+          ? `<div class="field">
         <label for="c-anno">Anno</label>
         <select class="input" id="c-anno">
           ${[...anni].sort((a, b) => b - a).map((a) => opzione(a, a, stato.cAnno)).join("")}
@@ -1695,53 +1689,9 @@ function htmlFiltriCosti() {
           ${Costi.MESI.map((m, i) => opzione(i + 1, m, stato.cMese)).join("")}
         </select>
       </div>
-      ${
-        stato.cOrigine === "portale"
-          ? `<div class="field">
-        <label for="c-vettore">Vettore</label>
-        <select class="input" id="c-vettore">
-          ${opzione("", "Tutti", stato.cVettore)}
-          ${stato.vettori.map((v) => opzione(v, v, stato.cVettore)).join("")}
-        </select>
-      </div>`
+      <button class="btn btn-secondary costi-esporta" type="button" id="c-esporta">Esporta CSV</button>`
           : ""
       }
-      <button class="btn btn-secondary costi-esporta" type="button" id="c-esporta">Esporta CSV</button>
-    </div>`;
-}
-
-/** Il tabulato DDT del gestionale: si incolla (anche direttamente dal foglio Excel) e
-    resta in questo browser finché non lo si svuota. */
-function htmlTabulato() {
-  const righe = stato.cTabRighe.length;
-  if (righe && !stato.cTabIncolla) {
-    return `
-      <div class="costi-tabulato-riga">
-        <span>${righe} ${righe === 1 ? "riga" : "righe"} dal tabulato del gestionale</span>
-        <button class="btn btn-ghost" type="button" id="c-sostituisci">Incolla un altro tabulato</button>
-        <button class="btn btn-ghost btn-elimina" type="button" id="c-svuota">Svuota</button>
-      </div>`;
-  }
-  const quante = stato.cTabTesto.split("\n").filter((r) => r.trim()).length;
-  return `
-    <div class="costi-tabulato">
-      <div class="field">
-        <label for="c-tabulato">Tabulato DDT</label>
-        <textarea class="input csv-input" id="c-tabulato" placeholder="Num.Doc.&#9;Data Doc.&#9;Ragione Sociale&#9;Città&#9;Peso kg&#9;Costo inserito €">${esc(
-          stato.cTabTesto
-        )}</textarea>
-      </div>
-      <div class="rubrica-actions">
-        <button class="btn btn-primary" type="button" id="c-leggi"${quante > 1 ? "" : " disabled"}>Calcola</button>
-        <button class="btn btn-secondary" type="button" id="c-file">Apri file CSV…</button>
-        <input type="file" id="c-file-input" accept=".csv,.txt,.tsv" hidden>
-        ${righe ? `<button class="btn btn-ghost" type="button" id="c-annulla-tabulato">Annulla</button>` : ""}
-      </div>
-      <p class="note text-muted">Esporta dal gestionale il tabulato «distinta di carico» (DDT fatturati e fatture
-      immediate), oppure copia dal foglio Excel le righe con l'intestazione. Servono le colonne <em>Città</em> e
-      <em>Peso kg</em>; <em>Num.Doc.</em>, <em>Data Doc.</em>, <em>Ragione Sociale</em>, <em>Provincia</em> e
-      <em>Costo inserito</em> vengono usate se ci sono.</p>
-      ${stato.cTabErrore ? `<p class="note costi-errore">${esc(stato.cTabErrore)}</p>` : ""}
     </div>`;
 }
 
@@ -1768,9 +1718,6 @@ function htmlAnalisiCosti() {
     : euro(a.gasolio);
 
   return `
-    ${htmlFiltriCosti()}
-    ${stato.cOrigine === "tabulato" ? htmlTabulato() : ""}
-
     <div class="kpi-row">
       ${htmlKpi("Spedizioni", a.spedizioni.toLocaleString("it-IT"), kgTesto(a.kg) + " kg")}
       ${htmlKpi("Costo trasporto", euro(a.costo), "calcolato dalle tariffe")}
@@ -1893,11 +1840,9 @@ function htmlAnalisiCosti() {
         </table>
       </div>`
           : `<p class="empty-state text-muted">${
-              stato.cOrigine === "tabulato" && !stato.cTabRighe.length
-                ? "Incolla il tabulato del gestionale e premi Calcola."
-                : stato.cFiltro === "controllare"
+              stato.cFiltro === "controllare"
                 ? "Niente da controllare."
-                : "Nessuna spedizione nel periodo."
+                : "Nessuna spedizione di " + esc(stato.cDati.vettore) + " nel periodo."
             }</p>`
       }
       <p class="note text-muted">La provincia si ricava dalla sigla in fondo alla località (…-PN); se manca, dal CAP.
@@ -1907,16 +1852,15 @@ function htmlAnalisiCosti() {
 }
 
 function htmlRigaCosto(r) {
-  const id = r.chiave.replace(/[^A-Za-z0-9-]/g, "_");
-  const dataIt = r.data ? dataItaliana(r.data) : "—";
+  const id = r.codice.replace(/[^A-Za-z0-9-]/g, "_");
   const scost = r.scostamento;
   return `
     <tr${r.zona === Costi.DA_DEFINIRE ? ` class="riga-avviso"` : ""}>
-      <td class="num text-muted">${esc(dataIt)}</td>
-      <td class="num"${r.codice ? ` title="${esc(r.codice)}${r.vettore ? " · " + esc(r.vettore) : ""}"` : ""}>${esc(r.ddt || "—")}</td>
+      <td class="num text-muted">${esc(r.data ? dataItaliana(r.data) : "—")}</td>
+      <td class="num" title="${esc(r.codice)}">${esc(r.ddt || "—")}</td>
       <td>${esc(r.nome)}</td>
       <td class="text-muted">${esc(r.capCitta)}</td>
-      <td><input class="input input-cella input-prov" id="c-prov-${id}" data-cprov="${esc(r.chiave)}" maxlength="2" value="${esc(
+      <td><input class="input input-cella input-prov" id="c-prov-${id}" data-cprov="${esc(r.codice)}" maxlength="2" value="${esc(
     r.provinciaForzata ? r.provincia : ""
   )}" placeholder="${esc(r.provinciaForzata ? "" : r.provincia || "?")}" title="${
     r.provinciaDaCap ? "Ricavata dal CAP" : "Sigla di provincia"
@@ -1927,7 +1871,7 @@ function htmlRigaCosto(r) {
       <td class="num cell-right text-muted">${euro(r.tariffa)}</td>
       <td class="num cell-right">${euro(r.costo)}</td>
       <td class="cell-right"><input class="input input-cella input-euro num" id="c-fatt-${id}" data-cfatt="${esc(
-    r.chiave
+    r.codice
   )}" inputmode="decimal" value="${r.costoFattura == null ? "" : esc(String(r.costoFattura).replace(".", ","))}"></td>
       <td class="num cell-right${scost ? " scost" : ""}">${scost == null ? "" : (scost > 0 ? "+" : "") + euro(scost)}</td>
     </tr>`;
@@ -1951,7 +1895,7 @@ function htmlTariffe() {
   const b = bozzaTariffe();
   return `
     <div class="stack-10 tariffe">
-      <h6 class="section-label">Tariffa base per zona e fascia di peso (€)</h6>
+      <h6 class="section-label">Tariffa base di ${esc(stato.cDati.vettore)} per zona e fascia di peso (€)</h6>
       <table class="table costi-table tariffe-table">
         <thead><tr><th>Zona</th><th>Province (sigle)</th>${Costi.FASCE.map(
           (f) => `<th class="cell-right">${esc(f.nome)}</th>`
@@ -1988,72 +1932,50 @@ function htmlTariffe() {
         <button class="btn btn-ghost" type="button" id="c-ripristina">Ripristina tariffe dell'Excel</button>
       </div>
       ${nota("tariffe")}
-      <p class="note text-muted">Fino a 100 kg si paga la tariffa della fascia; oltre 100 kg la tariffa «Oltre 100 kg»
-      si paga per ogni 100 kg o frazione (140 kg = 2 volte). Le province che non stanno in nessuna zona finiscono in
-      «DA DEFINIRE» e non hanno costo. Le tariffe valgono per tutti i vettori.</p>
+      <p class="note text-muted">Ogni vettore ha le sue tariffe; un vettore senza tariffe salvate parte da quelle del
+      file Excel. Fino a 100 kg si paga la tariffa della fascia; oltre 100 kg la tariffa «Oltre 100 kg» si paga per
+      ogni 100 kg o frazione (140 kg = 2 volte). Le province che non stanno in nessuna zona finiscono in «DA DEFINIRE»
+      e non hanno costo.</p>
     </div>`;
 }
 
 /* — costi: azioni — */
 
+/** Carica le spedizioni del vettore nel periodo, con le sue tariffe e il suo gasolio.
+    Senza vettore scelto il server propone l'ultimo usato (o TDE). */
 async function caricaCosti() {
   periodoIniziale();
-  const q = new URLSearchParams({
-    anno: String(stato.cAnno),
-    mese: String(stato.cMese),
-    vettore: stato.cVettore,
-  });
+  const q = new URLSearchParams({ anno: String(stato.cAnno), mese: String(stato.cMese) });
+  if (stato.cVettore) q.set("vettore", stato.cVettore);
   try {
-    stato.cDati = await api("/api/costi?" + q);
+    const d = await api("/api/costi?" + q);
+    // Cambiando vettore la bozza delle tariffe non vale più.
+    if (!stato.cDati || stato.cDati.vettore !== d.vettore) stato.cBozza = null;
+    stato.cDati = d;
+    stato.cVettore = d.vettore;
     if (stato.tab === "costi") render();
   } catch (err) {
     console.error(err);
   }
 }
 
-function salvaTabulatoLocale() {
+/** Sceglie il vettore e lo ricorda sul server: è quello che si apre la prossima volta. */
+async function scegliVettoreCosti(vettore) {
+  if (stato.cDati && vettore === stato.cDati.vettore) return;
+  stato.cVettore = vettore;
+  stato.messaggio = null;
+  await caricaCosti();
   try {
-    localStorage.setItem(CHIAVE_TABULATO, JSON.stringify(stato.cTabRighe));
-  } catch (e) {
-    console.warn("tabulato non salvato:", e.message);
+    await api("/api/costi/vettore", { method: "POST", body: JSON.stringify({ vettore }) });
+  } catch (err) {
+    console.error(err);
   }
-}
-
-function leggiTabulatoLocale() {
-  try {
-    const righe = JSON.parse(localStorage.getItem(CHIAVE_TABULATO) || "[]");
-    if (Array.isArray(righe)) stato.cTabRighe = righe;
-  } catch {
-    stato.cTabRighe = [];
-  }
-}
-
-/** Legge il tabulato incollato. Il filtro va sul mese (o sull'anno) in cui cadono tutte le date. */
-function leggiTabulato() {
-  const { righe, errore } = Costi.parseTabulato(stato.cTabTesto);
-  stato.cTabErrore = errore;
-  if (errore) return render();
-  stato.cTabRighe = righe.map((r, i) => ({ ...r, id: i + 1 }));
-  stato.cTabTesto = "";
-  stato.cTabIncolla = false;
-  stato.cFiltro = "tutte";
-  const mesi = new Set(righe.filter((r) => r.data).map((r) => r.data.slice(0, 7)));
-  if (mesi.size === 1) {
-    const [a, m] = [...mesi][0].split("-");
-    stato.cAnno = Number(a);
-    stato.cMese = Number(m);
-  } else {
-    const anni = new Set([...mesi].map((m) => m.slice(0, 4)));
-    stato.cAnno = anni.size === 1 ? Number([...anni][0]) : "tutti";
-    stato.cMese = "tutti";
-  }
-  salvaTabulatoLocale();
-  render();
 }
 
 function esportaCostiCsv() {
   const testo = Costi.csv(righeCosti());
-  const nome = `costi-spedizioni-${stato.cAnno}-${stato.cMese === "tutti" ? "tutti" : due(stato.cMese)}.csv`;
+  const vettore = String(stato.cDati.vettore).replace(/[^A-Za-z0-9]+/g, "-");
+  const nome = `costi-${vettore}-${stato.cAnno}-${stato.cMese === "tutti" ? "tutti" : due(stato.cMese)}.csv`;
   const url = URL.createObjectURL(new Blob([testo], { type: "text/csv;charset=utf-8" }));
   const a = document.createElement("a");
   a.href = url;
@@ -2069,7 +1991,7 @@ async function salvaGasolio(valore) {
   try {
     const r = await api("/api/costi/gasolio", {
       method: "POST",
-      body: JSON.stringify({ anno: stato.cAnno, mese: stato.cMese, importo: valore }),
+      body: JSON.stringify({ vettore: stato.cDati.vettore, anno: stato.cAnno, mese: stato.cMese, importo: valore }),
     });
     stato.cDati.gasolio = r.gasolio;
   } catch (err) {
@@ -2078,9 +2000,8 @@ async function salvaGasolio(valore) {
   render();
 }
 
-/** Costo da fattura o provincia corretta di una riga: sul server per le spedizioni del
-    portale, nel browser per quelle del tabulato. */
-async function salvaCampoCosto(chiave, campo, valore) {
+/** Costo da fattura o provincia corretta di una spedizione. */
+async function salvaCampoCosto(codice, campo, valore) {
   if (campo === "provincia") valore = valore.trim().toUpperCase();
   if (campo === "provincia" && valore && !/^[A-Z]{2}$/.test(valore)) {
     alert("La provincia è una sigla di due lettere, es. UD.");
@@ -2090,19 +2011,12 @@ async function salvaCampoCosto(chiave, campo, valore) {
     alert("Costo non valido: scrivi un importo, es. 7,50.");
     return render();
   }
-  if (chiave.startsWith("t")) {
-    const r = stato.cTabRighe.find((x) => "t" + x.id === chiave);
-    if (!r) return;
-    r[campo] = campo === "costoFattura" ? Costi.numero(valore) : valore;
-    salvaTabulatoLocale();
-    return render();
-  }
   try {
-    await api("/api/costi/spedizioni/" + encodeURIComponent(chiave), {
+    await api("/api/costi/spedizioni/" + encodeURIComponent(codice), {
       method: "PUT",
       body: JSON.stringify({ [campo]: valore }),
     });
-    const r = stato.cDati.spedizioni.find((x) => x.codice === chiave);
+    const r = stato.cDati.spedizioni.find((x) => x.codice === codice);
     if (r) r[campo] = campo === "costoFattura" ? Costi.numero(valore) : valore;
   } catch (err) {
     alert("Impossibile salvare: " + err.message);
@@ -2112,7 +2026,10 @@ async function salvaCampoCosto(chiave, campo, valore) {
 
 async function salvaTariffe(corpo, fatto) {
   try {
-    const r = await api("/api/costi/tariffe", { method: "POST", body: JSON.stringify(corpo) });
+    const r = await api("/api/costi/tariffe", {
+      method: "POST",
+      body: JSON.stringify({ ...corpo, vettore: stato.cDati.vettore }),
+    });
     stato.cDati.tariffe = r.tariffe;
     stato.cBozza = null;
     segnala("tariffe", fatto);
@@ -2132,40 +2049,14 @@ view.addEventListener("click", (e) => {
     stato.messaggio = null;
     return render();
   }
-  const origine = t.closest("[data-corigine]");
-  if (origine) {
-    stato.cOrigine = origine.dataset.corigine;
-    stato.cFiltro = "tutte";
-    return render();
-  }
+  const vettore = t.closest("[data-cvettore]");
+  if (vettore) return scegliVettoreCosti(vettore.dataset.cvettore);
   const filtro = t.closest("[data-cfiltro]");
   if (filtro) {
     stato.cFiltro = filtro.dataset.cfiltro;
     return render();
   }
   if (t.closest("#c-esporta")) return esportaCostiCsv();
-  if (t.closest("#c-leggi")) return leggiTabulato();
-  if (t.closest("#c-file")) return document.getElementById("c-file-input").click();
-  if (t.closest("#c-sostituisci")) {
-    stato.cTabIncolla = true;
-    render();
-    const area = document.getElementById("c-tabulato");
-    if (area) area.focus();
-    return;
-  }
-  if (t.closest("#c-annulla-tabulato")) {
-    stato.cTabIncolla = false;
-    stato.cTabTesto = "";
-    stato.cTabErrore = "";
-    return render();
-  }
-  if (t.closest("#c-svuota")) {
-    if (!confirm("Svuotare il tabulato? Le correzioni fatte a mano sulle sue righe vanno perse.")) return;
-    stato.cTabRighe = [];
-    stato.cTabTesto = "";
-    salvaTabulatoLocale();
-    return render();
-  }
 
   if (t.closest("#c-aggiungi-zona")) {
     bozzaTariffe().zone.push({ nome: "", province: "", tariffe: Costi.FASCE.map(() => "") });
@@ -2183,19 +2074,15 @@ view.addEventListener("click", (e) => {
     return render();
   }
   if (t.closest("#c-ripristina")) {
-    if (!confirm("Tornare alle tariffe del file Excel? Le tariffe attuali vengono sostituite.")) return;
+    if (!confirm(`Tornare alle tariffe del file Excel per ${stato.cDati.vettore}? Le tariffe attuali vengono sostituite.`)) {
+      return;
+    }
     return salvaTariffe({ ripristina: true }, "Ripristinate le tariffe dell'Excel.");
   }
 });
 
 view.addEventListener("input", (e) => {
   const el = e.target;
-  if (el.id === "c-tabulato") {
-    stato.cTabTesto = el.value;
-    const leggi = document.getElementById("c-leggi");
-    if (leggi) leggi.disabled = el.value.split("\n").filter((r) => r.trim()).length < 2;
-    return;
-  }
   if (el.dataset && el.dataset.tz !== undefined) {
     const z = bozzaTariffe().zone[Number(el.dataset.tz)];
     if (!z) return;
@@ -2205,7 +2092,7 @@ view.addEventListener("input", (e) => {
   }
 });
 
-view.addEventListener("change", async (e) => {
+view.addEventListener("change", (e) => {
   const el = e.target;
   if (el.id === "c-anno" || el.id === "c-mese") {
     const v = el.value === "tutti" ? "tutti" : Number(el.value);
@@ -2214,20 +2101,10 @@ view.addEventListener("change", async (e) => {
     render();
     return caricaCosti();
   }
-  if (el.id === "c-vettore") {
-    stato.cVettore = el.value;
-    return caricaCosti();
-  }
   if (el.id === "c-gasolio") return salvaGasolio(el.value);
   if (el.dataset && el.dataset.cfatt) return salvaCampoCosto(el.dataset.cfatt, "costoFattura", el.value);
   if (el.dataset && el.dataset.cprov) return salvaCampoCosto(el.dataset.cprov, "provincia", el.value);
-  if (el.id === "c-file-input" && el.files[0]) {
-    stato.cTabTesto = await el.files[0].text();
-    return leggiTabulato();
-  }
 });
-
-leggiTabulatoLocale();
 
 /* — utenti — */
 
