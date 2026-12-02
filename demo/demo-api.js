@@ -392,6 +392,76 @@
       return { codice, stato: stato(corpo.q || "") };
     }
 
+    /* — costi: stesse regole del server, in app/costi.js — */
+    const Costi = window.Costi;
+    if (rotta === "/api/costi" && metodo === "GET") {
+      const p = new URLSearchParams(query || "");
+      const anno = p.get("anno") === "tutti" ? "tutti" : Number(p.get("anno")) || new Date().getFullYear();
+      const m = Number(p.get("mese"));
+      const mese = m >= 1 && m <= 12 ? m : "tutti";
+      const vettore = p.get("vettore") || "";
+      const tutte = db.spedizioni
+        .slice()
+        .reverse()
+        .map((s) => ({
+          codice: s.codice,
+          data: giornoLocale(s.data),
+          vettore: s.vettore,
+          nome: s.nome,
+          capCitta: s.capCitta,
+          ddt: s.ddt,
+          peso: s.peso,
+          costoFattura: s.costoFattura == null ? null : s.costoFattura,
+          provincia: s.provinciaCosti || "",
+        }));
+      const anni = new Set([new Date().getFullYear()]);
+      tutte.forEach((r) => anni.add(Number(r.data.slice(0, 4))));
+      return {
+        spedizioni: tutte.filter((r) => Costi.nelPeriodo(r.data, anno, mese) && (!vettore || r.vettore === vettore)),
+        anni: [...anni].sort((a, b) => b - a),
+        tariffe: db.tariffe || Costi.TARIFFE_DEFAULT,
+        gasolio: db.gasolio || {},
+      };
+    }
+
+    if (rotta === "/api/costi/tariffe" && metodo === "POST") {
+      db.tariffe = corpo.ripristina ? Costi.TARIFFE_DEFAULT : Costi.validaTariffe(corpo);
+      salva();
+      return { tariffe: db.tariffe };
+    }
+
+    if (rotta === "/api/costi/gasolio" && metodo === "POST") {
+      const anno = Number(corpo.anno);
+      const mese = Number(corpo.mese);
+      if (!anno || !(mese >= 1 && mese <= 12)) throw new Error("Il gasolio si indica per un mese preciso");
+      const importo = Costi.numero(corpo.importo);
+      if (importo != null && importo < 0) throw new Error("Importo non valido");
+      db.gasolio = db.gasolio || {};
+      const chiave = anno + "-" + String(mese).padStart(2, "0");
+      if (importo) db.gasolio[chiave] = Math.round(importo * 100) / 100;
+      else delete db.gasolio[chiave];
+      salva();
+      return { gasolio: db.gasolio };
+    }
+
+    if (rotta.startsWith("/api/costi/spedizioni/") && metodo === "PUT") {
+      const codice = decodeURIComponent(rotta.slice("/api/costi/spedizioni/".length));
+      const sp = db.spedizioni.find((s) => s.codice === codice);
+      if (!sp) throw new Error("spedizione inesistente");
+      if ("costoFattura" in corpo) {
+        const costo = Costi.numero(corpo.costoFattura);
+        if (costo != null && costo < 0) throw new Error("Costo non valido");
+        sp.costoFattura = costo == null ? null : Math.round(costo * 100) / 100;
+      }
+      if ("provincia" in corpo) {
+        const sigla = String(corpo.provincia || "").trim().toUpperCase();
+        if (sigla && !/^[A-Z]{2}$/.test(sigla)) throw new Error("La provincia è una sigla di due lettere");
+        sp.provinciaCosti = sigla;
+      }
+      salva();
+      return { ok: true };
+    }
+
     throw new Error("endpoint sconosciuto: " + rotta);
   };
 

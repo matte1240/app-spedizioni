@@ -56,6 +56,7 @@ const avviso = `<div class="avviso">
 const nocturne = leggi(path.join(radice, "app", "nocturne.css")).replace(/@import url\([^)]*\);/, "");
 const appCss = leggi(path.join(radice, "app", "app.css"));
 const appJs = leggi(path.join(radice, "app", "app.js"));
+const costiJs = leggi(path.join(radice, "app", "costi.js"));
 const demoApi = leggi(path.join(dir, "demo-api.js"));
 
 const html = `<title>Etichette di spedizione</title>
@@ -84,6 +85,7 @@ ${appCss}
 ${corpo.replace('<div class="app">', '<div class="app">\n  ' + avviso.replace("CLIENTI", clienti.length))}
 
 <script>window.CLIENTI_DEMO = ${JSON.stringify(clienti)};</script>
+<script>${costiJs}</script>
 <script>${demoApi}</script>
 <script>${appJs}</script>
 `;

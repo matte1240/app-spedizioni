@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
+const Costi = require("./app/costi.js");
 
 const PORT = Number(process.env.PORT || 3000);
 const APP_DIR = path.join(__dirname, "app");
@@ -93,6 +94,14 @@ function migra() {
   }
   if (!colonne("spedizioni").includes("peso")) {
     db.exec("ALTER TABLE spedizioni ADD COLUMN peso REAL NOT NULL DEFAULT 0");
+  }
+  // Dati per il calcolo dei costi: costo letto sulla fattura del vettore (NULL = non
+  // inserito) e provincia corretta a mano quando la località non basta a trovare la zona.
+  if (!colonne("spedizioni").includes("costo_fattura")) {
+    db.exec("ALTER TABLE spedizioni ADD COLUMN costo_fattura REAL");
+  }
+  if (!colonne("spedizioni").includes("provincia_costi")) {
+    db.exec("ALTER TABLE spedizioni ADD COLUMN provincia_costi TEXT NOT NULL DEFAULT ''");
   }
   // contatore: da una riga per anno a una riga per (tipo, anno).
   if (!colonne("contatore").includes("tipo")) {
@@ -671,6 +680,65 @@ function stato(q, utente) {
   };
 }
 
+/* — costi di spedizione — */
+
+/** Le tariffe salvate, oppure quelle del foglio Excel se nessuno le ha ancora cambiate. */
+function tariffeCorrenti() {
+  try {
+    const salvate = getImpostazione.get("tariffe")?.valore;
+    if (salvate) return Costi.validaTariffe(JSON.parse(salvate));
+  } catch (e) {
+    console.error("tariffe salvate non valide, uso quelle predefinite:", e.message);
+  }
+  return Costi.TARIFFE_DEFAULT;
+}
+
+/** Il gasolio di ogni mese, { "2026-09": 144, … }. */
+function gasolioMesi() {
+  try {
+    return JSON.parse(getImpostazione.get("gasolio")?.valore || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+/** Le spedizioni del periodo con i dati che servono al calcolo. Il calcolo lo fa
+    l'interfaccia, con le stesse regole (app/costi.js). */
+function datiCosti({ anno, mese, vettore }) {
+  const tutte = db
+    .prepare(
+      `SELECT codice, creato_at, vettore, destinatario, cap_citta, ddt, peso, costo_fattura, provincia_costi
+       FROM spedizioni ORDER BY creato_at, id`
+    )
+    .all()
+    .map((r) => ({
+      codice: r.codice,
+      data: giornoLocale(r.creato_at),
+      vettore: r.vettore,
+      nome: r.destinatario,
+      capCitta: r.cap_citta,
+      ddt: r.ddt,
+      peso: r.peso,
+      costoFattura: r.costo_fattura,
+      provincia: r.provincia_costi,
+    }));
+  const anni = new Set([new Date().getFullYear()]);
+  for (const r of tutte) anni.add(Number(r.data.slice(0, 4)));
+  return {
+    spedizioni: tutte.filter((r) => Costi.nelPeriodo(r.data, anno, mese) && (!vettore || r.vettore === vettore)),
+    anni: [...anni].sort((a, b) => b - a),
+    tariffe: tariffeCorrenti(),
+    gasolio: gasolioMesi(),
+  };
+}
+
+/** Periodo dalla query: anno e mese numerici oppure "tutti". */
+function periodo(sp) {
+  const anno = sp.get("anno") === "tutti" ? "tutti" : Number(sp.get("anno")) || new Date().getFullYear();
+  const m = Number(sp.get("mese"));
+  return { anno, mese: m >= 1 && m <= 12 ? m : "tutti", vettore: sp.get("vettore") || "" };
+}
+
 /* — HTTP — */
 
 const ELENCHI = {
@@ -918,6 +986,63 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return json(res, e.stato || 400, { errore: e.message });
       }
+    }
+
+    if (url.pathname === "/api/costi" && req.method === "GET") {
+      return json(res, 200, datiCosti(periodo(url.searchParams)));
+    }
+
+    if (url.pathname === "/api/costi/tariffe" && req.method === "POST") {
+      const b = JSON.parse((await leggiCorpo(req, 256 * 1024)) || "{}");
+      let tariffe;
+      try {
+        // «ripristina»: si torna alle tariffe del foglio Excel.
+        tariffe = b.ripristina ? Costi.TARIFFE_DEFAULT : Costi.validaTariffe(b);
+      } catch (e) {
+        return json(res, 400, { errore: e.message });
+      }
+      setImpostazione.run("tariffe", JSON.stringify(tariffe));
+      return json(res, 200, { tariffe });
+    }
+
+    if (url.pathname === "/api/costi/gasolio" && req.method === "POST") {
+      const b = JSON.parse((await leggiCorpo(req, 4 * 1024)) || "{}");
+      const anno = Number(b.anno);
+      const mese = Number(b.mese);
+      if (!Number.isInteger(anno) || anno < 2000 || anno > 2100 || !(mese >= 1 && mese <= 12)) {
+        return json(res, 400, { errore: "Il gasolio si indica per un mese preciso" });
+      }
+      const importo = Costi.numero(b.importo);
+      if (importo != null && (importo < 0 || importo > 1e7)) return json(res, 400, { errore: "Importo non valido" });
+      const mesi = gasolioMesi();
+      const chiave = `${anno}-${String(mese).padStart(2, "0")}`;
+      if (importo) mesi[chiave] = Math.round(importo * 100) / 100;
+      else delete mesi[chiave];
+      setImpostazione.run("gasolio", JSON.stringify(mesi));
+      return json(res, 200, { gasolio: mesi });
+    }
+
+    // Costo da fattura e provincia corretta: dati contabili, si cambiano anche a borderò chiuso.
+    if (url.pathname.startsWith("/api/costi/spedizioni/") && req.method === "PUT") {
+      const codice = decodeURIComponent(url.pathname.slice("/api/costi/spedizioni/".length));
+      const b = JSON.parse((await leggiCorpo(req, 4 * 1024)) || "{}");
+      if (!db.prepare("SELECT 1 FROM spedizioni WHERE codice = ?").get(codice)) {
+        return json(res, 404, { errore: "spedizione inesistente" });
+      }
+      if ("costoFattura" in b) {
+        const costo = Costi.numero(b.costoFattura);
+        if (costo != null && (costo < 0 || costo > 1e6)) return json(res, 400, { errore: "Costo non valido" });
+        db.prepare("UPDATE spedizioni SET costo_fattura = ? WHERE codice = ?").run(
+          costo == null ? null : Math.round(costo * 100) / 100,
+          codice
+        );
+      }
+      if ("provincia" in b) {
+        const sigla = String(b.provincia || "").trim().toUpperCase();
+        if (sigla && !/^[A-Z]{2}$/.test(sigla)) return json(res, 400, { errore: "La provincia è una sigla di due lettere" });
+        db.prepare("UPDATE spedizioni SET provincia_costi = ? WHERE codice = ?").run(sigla, codice);
+      }
+      return json(res, 200, { ok: true });
     }
 
     if (url.pathname === "/api/spedizioni" && req.method === "GET") {

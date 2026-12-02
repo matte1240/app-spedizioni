@@ -119,6 +119,8 @@ node demo/build.mjs [percorso/anagrafica.csv]
   data restano quelli originali), `Elimina` la cancella — il codice però non viene riutilizzato. Le
   due azioni restano disponibili finché la spedizione non entra in un borderò: da quel momento sono
   disattivate, perché il documento è già in mano all'autista.
+- **Costi** — il costo di ogni spedizione secondo le tariffe del vettore, con i riepiloghi per fascia
+  di peso e per zona e il totale da confrontare con la fattura. Vedi [Costi di spedizione](#costi-di-spedizione).
 - **Anagrafica** — importazione dei destinatari da CSV (incolla il testo oppure apri un file) e i due
   elenchi dell'applicazione, uno per riga: le **sedi di partenza** e i **vettori**. L'ordine delle
   righe è quello dei pulsanti nelle altre schermate; le spedizioni già registrate tengono il vettore
@@ -148,6 +150,43 @@ Due conseguenze da tenere presenti: correggere un refuso in un indirizzo dal mod
 riga sbagliata, ne aggiunge una giusta accanto (la vecchia si toglie reimportando il CSV); e
 **l'importazione CSV sostituisce l'intera anagrafica**, quindi cancella anche gli indirizzi nati
 così — conviene esportare dal gestionale prima di reimportare.
+
+## Costi di spedizione
+
+La schermata **Costi** fa quello che faceva il foglio Excel «analisi costi spedizioni», con le stesse
+regole (in `app/costi.js`, usato sia dall'interfaccia sia dal server):
+
+- **provincia** — la sigla in fondo alla località (`33085 MANIAGO-PN`, `34074 MONFALCONE GO`, `TV`).
+  Se la sigla manca (`33100 Udine`) si ricava dalle prime due cifre del CAP; si può sempre scrivere a
+  mano nella colonna *Prov.* del dettaglio, come si correggeva la colonna Provincia nel foglio;
+- **zona** — dalla provincia: Friuli (UD PN GO TS) e Veneto (VE PD TV VR VI BL RO). Una provincia che
+  non sta in nessuna zona dà «DA DEFINIRE» e nessun costo: la riga finisce fra quelle *da controllare*;
+- **fascia di peso** — 0-10, 11-30, 31-50, 51-100 kg e oltre 100 kg. Una spedizione senza peso cade
+  nella prima fascia (come il peso 0 nel foglio) ed è segnalata;
+- **costo** — fino a 100 kg la tariffa della fascia; oltre, la tariffa «Oltre 100 kg» per ogni 100 kg
+  o frazione (140 kg = 2 volte la tariffa);
+- **totale fattura** — somma dei costi per zona più il **gasolio** del mese, che si scrive nel riquadro
+  apposito (vale per un mese preciso; con «Tutti» si vede la somma dei mesi).
+
+Il periodo si sceglie per anno e mese (anche «Tutti»), e per le spedizioni del portale anche per
+vettore. Le spedizioni possono arrivare da due parti:
+
+- **Registrate nel portale** — quelle create con la schermata Nuova etichetta, per data di
+  registrazione;
+- **Tabulato del gestionale** — il tabulato DDT esportato dal gestionale (distinta di carico, DDT
+  fatturati e fatture immediate) oppure le righe copiate dal foglio Spedizioni dell'Excel,
+  intestazione compresa. Servono le colonne *Città* e *Peso kg*; *Num.Doc.*, *Data Doc.*, *Ragione
+  Sociale*, *Provincia* e *Costo inserito* si usano se ci sono. Il tabulato resta nel browser finché
+  non lo si svuota.
+
+Accanto a ogni spedizione si può scrivere il **costo fattura** letto sulla fattura del vettore: lo
+**scostamento** è costo fattura meno costo calcolato, e il totale compare in alto. Costo fattura e
+provincia corretta si possono cambiare anche per le spedizioni già in un borderò: sono dati contabili,
+non toccano l'etichetta. `Esporta CSV` scarica il dettaglio con le colonne del foglio Spedizioni.
+
+La vista **Tariffe** contiene la tabella zona × fascia del foglio Tariffe: si cambiano gli importi e
+le province di ogni zona, si aggiungono zone, e `Ripristina tariffe dell'Excel` riporta i valori
+originali. Le tariffe sono una sola tabella, valida per tutti i vettori.
 
 ## Stampa
 
@@ -208,6 +247,7 @@ server.js       server HTTP + API JSON + schema SQLite
 app/index.html  pagina unica
 app/login.html  modulo di accesso (l'unica pagina raggiungibile senza sessione)
 app/app.js      stato, rendering delle schermate, stampa
+app/costi.js    regole di calcolo dei costi (zona, fascia, tariffa), condivise con il server
 app/app.css     stili dell'applicazione
 app/nocturne.css design system Nocturne (token e classi, copiato dal bundle di design)
 demo/build.mjs  genera l'ambiente di prova in un unico file
@@ -244,6 +284,10 @@ altrimenti il server.
 | POST   | `/api/formato`    | `{ formato }` — etichette per foglio A4: 2 o 4                 |
 | POST   | `/api/spedizioni` | registra la spedizione, salva il destinatario in anagrafica e assegna il codice |
 | PUT    | `/api/spedizioni/<codice>` | corregge una spedizione (409 se è già in un borderò) |
+| GET    | `/api/costi`      | `?anno=&mese=&vettore=` — spedizioni del periodo, tariffe, gasolio dei mesi |
+| POST   | `/api/costi/tariffe` | `{ zone }` — sostituisce le tariffe; `{ ripristina: true }` torna a quelle dell'Excel |
+| POST   | `/api/costi/gasolio` | `{ anno, mese, importo }` — gasolio del mese (vuoto o 0 lo toglie) |
+| PUT    | `/api/costi/spedizioni/<codice>` | `{ costoFattura }` e/o `{ provincia }` — dati per il calcolo dei costi |
 | DELETE | `/api/spedizioni/<codice>` | elimina una spedizione (409 se è già in un borderò)  |
 
 Tutte le rotte tranne `/api/login` e `/api/salute` vogliono una sessione valida.
