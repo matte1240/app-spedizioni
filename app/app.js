@@ -47,9 +47,12 @@ const stato = {
   sCerca: "",
   sRisultati: null, // spedizioni trovate, null finché non si cerca
   sAttesa: false, // ricerca partita, risposta non ancora arrivata
+  sMese: "", // filtro per mese «AAAA-MM», vuoto = tutti
+  sMesi: [], // mesi che hanno spedizioni: [{ mese, n }]
   // ritiri presso i fornitori
   rDati: null, // { ritiri, tariffe, oggi } dal server
   rCerca: "",
+  rMese: "", // filtro per mese «AAAA-MM», vuoto = tutti
   // anagrafica
   aCerca: "",
   aTipo: "clienti", // "clienti" o "fornitori"
@@ -862,8 +865,35 @@ function htmlRigaSpedizione(s) {
     </label>`;
 }
 
+/** «2026-12» → «dicembre 2026». */
+const nomeMese = (mese) => {
+  const [a, m] = String(mese).split("-");
+  return Costi.MESI[Number(m) - 1] ? Costi.MESI[Number(m) - 1].toLowerCase() + " " + a : mese;
+};
+
+/** Il menu dei mesi per filtrare un elenco: i mesi che hanno dati, con quanti sono. */
+function htmlFiltroMese(id, scelto, mesi) {
+  const elenco = mesi.slice();
+  if (scelto && !elenco.some((x) => x.mese === scelto)) elenco.unshift({ mese: scelto, n: 0 });
+  return `
+    <select class="input filtro-mese" id="${id}" title="Filtra per mese">
+      <option value=""${scelto ? "" : " selected"}>Tutti i mesi</option>
+      ${elenco
+        .map(
+          (x) =>
+            `<option value="${esc(x.mese)}"${x.mese === scelto ? " selected" : ""}>${esc(
+              nomeMese(x.mese).replace(/^./, (c) => c.toUpperCase())
+            )} · ${x.n}</option>`
+        )
+        .join("")}
+    </select>`;
+}
+
+/** Lo storico è filtrato se c'è una ricerca o un mese scelto. */
+const storicoFiltrato = () => !!(stato.sCerca.trim() || stato.sMese);
+
 /** Le spedizioni mostrate nello storico: quelle trovate, oppure le ultime registrate. */
-const righeStorico = () => (stato.sCerca.trim() && stato.sRisultati ? stato.sRisultati : stato.storico);
+const righeStorico = () => (storicoFiltrato() && stato.sRisultati ? stato.sRisultati : stato.storico);
 
 /** Una spedizione per codice, fra le ultime registrate e quelle trovate cercando. */
 const trovaSpedizione = (codice) =>
@@ -871,7 +901,8 @@ const trovaSpedizione = (codice) =>
 
 function htmlStorico() {
   const righe = righeStorico();
-  const cercando = !!stato.sCerca.trim();
+  const cercando = storicoFiltrato();
+  const nelMese = stato.sMese ? " a " + nomeMese(stato.sMese) : "";
   return `
   <div class="storico">
     <h2 class="page-title">Storico</h2>
@@ -880,10 +911,15 @@ function htmlStorico() {
     <div class="cerca-riga">
       <input class="input" id="cerca-storico" type="search" autocomplete="off" value="${esc(stato.sCerca)}"
         placeholder="Cerca per DDT, cliente, località, codice, vettore, borderò…">
+      ${htmlFiltroMese("mese-storico", stato.sMese, stato.sMesi)}
       <span class="text-muted cerca-conta">${
         cercando
           ? stato.sRisultati && !stato.sAttesa
-            ? `${righe.length >= 200 ? "prime 200" : righe.length} ${righe.length === 1 ? "spedizione trovata" : "spedizioni trovate"}`
+            ? stato.sCerca.trim()
+              ? `${!stato.sMese && righe.length >= 200 ? "prime 200" : righe.length} ${
+                  righe.length === 1 ? "spedizione trovata" : "spedizioni trovate"
+                }${nelMese}`
+              : `${righe.length} ${righe.length === 1 ? "spedizione" : "spedizioni"}${nelMese}`
             : "ricerca…"
           : `ultime ${righe.length} spedizioni`
       }</span>
@@ -922,7 +958,11 @@ function htmlStorico() {
       </tbody>
     </table>`
         : `<p class="empty-state text-muted">${
-            cercando ? "Nessuna spedizione corrisponde alla ricerca." : "Nessuna spedizione registrata."
+            cercando
+              ? stato.sCerca.trim()
+                ? "Nessuna spedizione corrisponde alla ricerca."
+                : "Nessuna spedizione" + nelMese + "."
+              : "Nessuna spedizione registrata."
           }</p>`
     }
   </div>`;
@@ -1347,7 +1387,7 @@ function vaiA(tab) {
   if (tab === "costi") caricaCosti();
   if (tab === "ritiri") caricaRitiri();
   if (tab === "rubrica") caricaAnagrafica();
-  // Con una ricerca attiva si rilegge: nel frattempo le spedizioni possono essere cambiate.
+  // Si rilegge sempre: nel frattempo le spedizioni (e i mesi del filtro) possono essere cambiati.
   if (tab === "storico") cercaStorico(true);
 }
 
@@ -1394,18 +1434,21 @@ let giroStorico = 0;
 function cercaStorico(subito) {
   clearTimeout(timerStorico);
   const q = stato.sCerca.trim();
-  if (!q) {
+  const mese = stato.sMese;
+  if (!q && !mese) {
     stato.sRisultati = null;
     stato.sAttesa = false;
-    return;
   }
   timerStorico = setTimeout(
     async () => {
       const giro = ++giroStorico;
       try {
-        const r = await api("/api/storico?q=" + encodeURIComponent(q));
+        const r = await api("/api/storico?q=" + encodeURIComponent(q) + "&mese=" + encodeURIComponent(mese));
         if (giro !== giroStorico) return;
-        stato.sRisultati = r.spedizioni;
+        stato.sMesi = r.mesi || [];
+        // Senza filtri la risposta sono le ultime spedizioni: valgono come elenco di base.
+        if (q || mese) stato.sRisultati = r.spedizioni;
+        else stato.storico = r.spedizioni;
         stato.sAttesa = false;
         if (stato.tab === "storico") render();
       } catch (err) {
@@ -1701,6 +1744,16 @@ view.addEventListener("change", async (e) => {
     }
     return;
   }
+  if (e.target.id === "mese-storico") {
+    stato.sMese = e.target.value;
+    stato.sAttesa = storicoFiltrato();
+    render();
+    return cercaStorico(true);
+  }
+  if (e.target.id === "mese-ritiri") {
+    stato.rMese = e.target.value;
+    return caricaRitiri();
+  }
   if (e.target.id === "giorno" || e.target.id === "giornata") {
     if (!e.target.value) return;
     stato.bGiorno = e.target.value;
@@ -1719,6 +1772,18 @@ view.addEventListener("change", async (e) => {
     stato.csv = await e.target.files[0].text();
     stato.messaggio = null;
     render();
+  }
+});
+
+/* Un clic in qualsiasi punto di un campo data apre il calendario, non solo sull'icona. */
+view.addEventListener("click", (e) => {
+  const el = e.target;
+  if (el.tagName === "INPUT" && el.type === "date" && typeof el.showPicker === "function") {
+    try {
+      el.showPicker();
+    } catch {
+      /* già aperto, o il browser non lo consente: resta il comportamento normale */
+    }
   }
 });
 
@@ -2198,10 +2263,13 @@ function htmlRitiri() {
         <div class="cerca-riga">
           <input class="input" id="cerca-ritiri" type="search" autocomplete="off" value="${esc(stato.rCerca)}"
             placeholder="Cerca per fornitore, località, riferimento, numero, vettore…">
+          ${htmlFiltroMese("mese-ritiri", stato.rMese, stato.rDati.mesi || [])}
           <span class="text-muted cerca-conta">${
             cercando
               ? `${ritiri.length} ${ritiri.length === 1 ? "ritiro trovato" : "ritiri trovati"}`
-              : `${ritiri.length} ${ritiri.length === 1 ? "ritiro" : "ritiri"} · ${daRitirare} da ritirare`
+              : `${ritiri.length} ${ritiri.length === 1 ? "ritiro" : "ritiri"}${
+                  stato.rMese ? " a " + nomeMese(stato.rMese) : ""
+                } · ${daRitirare} da ritirare`
           }</span>
         </div>
         ${
@@ -2211,7 +2279,11 @@ function htmlRitiri() {
           <tbody>${ritiri.map(htmlRigaRitiro).join("")}</tbody>
         </table>`
             : `<p class="empty-state text-muted">${
-                cercando ? "Nessun ritiro corrisponde alla ricerca." : "Nessun ritiro registrato."
+                cercando
+                  ? "Nessun ritiro corrisponde alla ricerca."
+                  : stato.rMese
+                  ? "Nessun ritiro a " + nomeMese(stato.rMese) + "."
+                  : "Nessun ritiro registrato."
               }</p>`
         }
       </div>
@@ -2227,7 +2299,9 @@ let timerRitiri = null;
 async function caricaRitiri() {
   const giro = ++giroRitiri;
   try {
-    const d = await api("/api/ritiri?q=" + encodeURIComponent(stato.rCerca.trim()));
+    const d = await api(
+      "/api/ritiri?q=" + encodeURIComponent(stato.rCerca.trim()) + "&mese=" + encodeURIComponent(stato.rMese)
+    );
     if (giro !== giroRitiri) return;
     stato.rDati = d;
     if (stato.tab === "ritiri") render();
@@ -2237,7 +2311,7 @@ async function caricaRitiri() {
 }
 
 /** Corpo per l'API: il modulo più la ricerca in corso, così la risposta è già filtrata. */
-const corpoRitiro = (m) => JSON.stringify({ ...m, q: stato.rCerca.trim() });
+const corpoRitiro = (m) => JSON.stringify({ ...m, q: stato.rCerca.trim(), mese: stato.rMese });
 
 async function salvaRitiro() {
   const m = stato.rModulo;
@@ -2274,7 +2348,10 @@ async function rimuoviRitiro(id) {
   const r = stato.rDati.ritiri.find((x) => x.id === id);
   if (!r || !confirm(`Eliminare il ritiro ${r.numero} — ${r.fornitore}?`)) return;
   try {
-    const d = await api("/api/ritiri/" + id + "?q=" + encodeURIComponent(stato.rCerca.trim()), { method: "DELETE" });
+    const d = await api(
+      "/api/ritiri/" + id + "?q=" + encodeURIComponent(stato.rCerca.trim()) + "&mese=" + encodeURIComponent(stato.rMese),
+      { method: "DELETE" }
+    );
     stato.rDati = { ...stato.rDati, ...d };
     if (stato.rModulo && stato.rModulo.id === id) stato.rModulo = ritiroVuoto();
     segnala("ritiri", `Ritiro ${r.numero} eliminato.`);
@@ -2377,8 +2454,9 @@ view.addEventListener("input", (e) => {
   }
   if (el.id && el.id.startsWith("r-") && stato.rModulo && el.id.slice(2) in stato.rModulo) {
     stato.rModulo[el.id.slice(2)] = el.value;
-    // Le note non cambiano niente a schermo: non serve ridisegnare.
-    if (el.id !== "r-note") render();
+    // Note e data non cambiano niente a schermo: non si ridisegna. Per la data è essenziale:
+    // il ridisegno chiuderebbe il calendario aperto (cambiando mese, per esempio).
+    if (el.id !== "r-note" && el.id !== "r-data") render();
   }
 });
 
@@ -3045,7 +3123,9 @@ if (bottoneEsci) bottoneEsci.addEventListener("click", esci);
 function campoNonSalvato() {
   const el = document.activeElement;
   if (!el || !view.contains(el) || el.tagName !== "INPUT") return false;
-  const salvaInUscita = el.dataset.cfatt || el.dataset.cprov || el.id === "c-gasolio" || el.type === "date";
+  // Un campo data col focus può avere il calendario aperto: un ridisegno lo chiuderebbe.
+  if (el.type === "date") return true;
+  const salvaInUscita = el.dataset.cfatt || el.dataset.cprov || el.id === "c-gasolio";
   return !!salvaInUscita && el.value !== el.defaultValue;
 }
 

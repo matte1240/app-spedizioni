@@ -346,8 +346,16 @@
     };
   }
 
-  function datiRitiri(q) {
+  /** I mesi presenti in un elenco di date, dal più recente, con quanti sono. */
+  function contaMesi(date) {
+    const conta = new Map();
+    for (const d of date) conta.set(d.slice(0, 7), (conta.get(d.slice(0, 7)) || 0) + 1);
+    return [...conta.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([mese, n]) => ({ mese, n }));
+  }
+
+  function datiRitiri(q, mese) {
     const ritiri = (db.ritiri || [])
+      .filter((r) => !mese || r.data.slice(0, 7) === mese)
       .filter((r) => corrisponde(q, [r.numero, r.fornitore, r.indirizzo, r.capCitta, r.riferimento, r.vettore, r.note]))
       .sort((a, b) => b.data.localeCompare(a.data) || b.id - a.id)
       .map(conProvincia);
@@ -355,7 +363,8 @@
     for (const v of new Set(db.vettori.concat(ritiri.map((r) => r.vettore)))) {
       tariffe[v] = (db.tariffe || {})[v] || window.Costi.TARIFFE_DEFAULT;
     }
-    return { ritiri, tariffe, oggi: giornoLocale(new Date().toISOString()) };
+    const mesi = contaMesi((db.ritiri || []).map((r) => r.data));
+    return { ritiri, mesi, tariffe, oggi: giornoLocale(new Date().toISOString()) };
   }
 
   window.apiLocale = async (percorso, opzioni) => {
@@ -667,16 +676,19 @@
 
     /* — ricerca e ritiri, come sul server — */
     if (rotta === "/api/storico" && metodo === "GET") {
+      const mese = new URLSearchParams(query || "").get("mese") || "";
       return {
         spedizioni: db.spedizioni
+          .filter((x) => !mese || giornoLocale(x.data).slice(0, 7) === mese)
           .filter((x) =>
             corrisponde(q, [x.codice, x.ddt, x.nome, x.indirizzo, x.capCitta, x.vettore, x.bordero, x.clienteCodice, x.mittente])
           )
-          .slice(0, 200),
+          .slice(0, mese ? 2000 : 200),
+        mesi: contaMesi(db.spedizioni.map((x) => giornoLocale(x.data))),
       };
     }
 
-    if (rotta === "/api/ritiri" && metodo === "GET") return datiRitiri(q);
+    if (rotta === "/api/ritiri" && metodo === "GET") return datiRitiri(q, new URLSearchParams(query || "").get("mese") || "");
 
     if (rotta === "/api/ritiri" && metodo === "POST") {
       const r = ritiroValido(corpo);
@@ -690,7 +702,7 @@
       db.ritiri.push({ id: db.ritiriId, numero, ...r });
       ricordaFornitore(r);
       salva();
-      return { numero, ...datiRitiri(corpo.q) };
+      return { numero, ...datiRitiri(corpo.q, corpo.mese) };
     }
 
     if (rotta.startsWith("/api/ritiri/") && (metodo === "PUT" || metodo === "DELETE")) {
@@ -704,7 +716,9 @@
         ricordaFornitore(r);
       }
       salva();
-      return datiRitiri(metodo === "DELETE" ? q : corpo.q);
+      return metodo === "DELETE"
+        ? datiRitiri(q, new URLSearchParams(query || "").get("mese") || "")
+        : datiRitiri(corpo.q, corpo.mese);
     }
 
     throw new Error("endpoint sconosciuto: " + rotta);

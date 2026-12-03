@@ -962,16 +962,43 @@ function condizioneRicerca(q, colonne) {
 }
 
 const LIMITE_STORICO = 200;
+const LIMITE_MESE = 2000; // un mese intero si mostra tutto (fino a questo tetto)
 
-/** Spedizioni che contengono il testo cercato: codice, DDT, cliente, località, vettore… */
-function cercaSpedizioni(q) {
+/** Un mese «AAAA-MM» valido, oppure "" (= tutti i mesi). */
+const meseValido = (m) => (/^\d{4}-(0[1-9]|1[0-2])$/.test(String(m || "")) ? String(m) : "");
+
+/** Spedizioni che contengono il testo cercato (codice, DDT, cliente, località, vettore…),
+    eventualmente di un mese solo. Il mese è quello della data locale di registrazione. */
+function cercaSpedizioni(q, mese) {
   const { dove, valori } = condizioneRicerca(q, [
     "codice", "ddt", "destinatario", "indirizzo", "cap_citta", "provincia", "vettore", "bordero", "cliente_codice", "mittente",
   ]);
+  if (!mese) {
+    return db
+      .prepare(`${RIGA_SPEDIZIONE} WHERE ${dove} ORDER BY id DESC LIMIT ?`)
+      .all(...valori, LIMITE_STORICO)
+      .map(mappaSpedizione);
+  }
+  // creato_at è in UTC: si prende un giorno in più ai due lati e si filtra sulla data locale.
+  const [a, m] = mese.split("-").map(Number);
+  const da = new Date(Date.UTC(a, m - 1, 1) - 86400000).toISOString();
+  const a2 = new Date(Date.UTC(a, m, 1) + 86400000).toISOString();
   return db
-    .prepare(`${RIGA_SPEDIZIONE} WHERE ${dove} ORDER BY id DESC LIMIT ?`)
-    .all(...valori, LIMITE_STORICO)
-    .map(mappaSpedizione);
+    .prepare(`${RIGA_SPEDIZIONE} WHERE ${dove} AND creato_at >= ? AND creato_at < ? ORDER BY id DESC`)
+    .all(...valori, da, a2)
+    .map(mappaSpedizione)
+    .filter((r) => giornoLocale(r.data).slice(0, 7) === mese)
+    .slice(0, LIMITE_MESE);
+}
+
+/** I mesi che hanno spedizioni, dal più recente, con quante sono: alimentano il filtro. */
+function mesiSpedizioni() {
+  const conta = new Map();
+  for (const r of db.prepare("SELECT creato_at FROM spedizioni").all()) {
+    const mese = giornoLocale(r.creato_at).slice(0, 7);
+    conta.set(mese, (conta.get(mese) || 0) + 1);
+  }
+  return [...conta.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([mese, n]) => ({ mese, n }));
 }
 
 /* — ritiri presso i fornitori — */
@@ -1074,22 +1101,30 @@ function eliminaRitiro(id) {
   if (!esito.changes) throw new ErroreHttp(404, "ritiro inesistente");
 }
 
-/** I ritiri (gli ultimi, o quelli che contengono il testo cercato) e le tariffe dei
-    vettori per calcolarne il costo quando manca il prezzo netto. */
-function datiRitiri(q) {
+/** I ritiri (gli ultimi, o quelli che contengono il testo cercato, eventualmente di un mese
+    solo), i mesi che ne hanno e le tariffe dei vettori per calcolarne il costo quando manca
+    il prezzo netto. */
+function datiRitiri(q, mese) {
   const province = provinceLocalita();
+  const m = meseValido(mese);
   const { dove, valori } = condizioneRicerca(q, [
-    "numero", "fornitore", "indirizzo", "cap_citta", "riferimento", "vettore", "note",
+    "numero", "fornitore", "indirizzo", "cap_citta", "provincia", "riferimento", "vettore", "note",
   ]);
   const ritiri = db
-    .prepare(`${RIGA_RITIRO} WHERE ${dove} ORDER BY data DESC, id DESC LIMIT 300`)
-    .all(...valori)
+    .prepare(
+      `${RIGA_RITIRO} WHERE ${dove}${m ? " AND substr(data, 1, 7) = ?" : ""}
+       ORDER BY data DESC, id DESC LIMIT ?`
+    )
+    .all(...valori, ...(m ? [m] : []), m ? LIMITE_MESE : 300)
     .map((r) => mappaRitiro(r, province));
+  const mesi = db
+    .prepare("SELECT substr(data, 1, 7) AS mese, COUNT(*) AS n FROM ritiri GROUP BY mese ORDER BY mese DESC")
+    .all();
   const vettori = new Set(elencoVettori());
   for (const r of ritiri) vettori.add(r.vettore);
   const tariffe = {};
   for (const v of vettori) tariffe[v] = tariffeDi(v);
-  return { ritiri, tariffe, oggi: giornoLocale(new Date().toISOString()) };
+  return { ritiri, mesi, tariffe, oggi: giornoLocale(new Date().toISOString()) };
 }
 
 /** Periodo dalla query: anno e mese numerici oppure "tutti". */
@@ -1551,18 +1586,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/storico" && req.method === "GET") {
-      return json(res, 200, { spedizioni: cercaSpedizioni(url.searchParams.get("q")) });
+      return json(res, 200, {
+        spedizioni: cercaSpedizioni(url.searchParams.get("q"), meseValido(url.searchParams.get("mese"))),
+        mesi: mesiSpedizioni(),
+      });
     }
 
     if (url.pathname === "/api/ritiri" && req.method === "GET") {
-      return json(res, 200, datiRitiri(url.searchParams.get("q")));
+      return json(res, 200, datiRitiri(url.searchParams.get("q"), url.searchParams.get("mese")));
     }
 
     if (url.pathname === "/api/ritiri" && req.method === "POST") {
       const b = JSON.parse((await leggiCorpo(req, 64 * 1024)) || "{}");
       try {
         const numero = creaRitiro(ritiroValido(b));
-        return json(res, 200, { numero, ...datiRitiri(b.q) });
+        return json(res, 200, { numero, ...datiRitiri(b.q, b.mese) });
       } catch (e) {
         return json(res, e.stato || 400, { errore: e.message });
       }
@@ -1574,11 +1612,11 @@ const server = http.createServer(async (req, res) => {
       try {
         if (req.method === "DELETE") {
           eliminaRitiro(id);
-          return json(res, 200, datiRitiri(url.searchParams.get("q")));
+          return json(res, 200, datiRitiri(url.searchParams.get("q"), url.searchParams.get("mese")));
         }
         const b = JSON.parse((await leggiCorpo(req, 64 * 1024)) || "{}");
         aggiornaRitiro(id, ritiroValido(b));
-        return json(res, 200, datiRitiri(b.q));
+        return json(res, 200, datiRitiri(b.q, b.mese));
       } catch (e) {
         return json(res, e.stato || 400, { errore: e.message });
       }

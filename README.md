@@ -125,7 +125,8 @@ node demo/build.mjs [percorso/anagrafica.csv]
 - **Storico** — le spedizioni registrate, con il borderò di appartenenza. La **barra di ricerca** filtra
   mentre si scrive, senza premere niente, su tutte le spedizioni (non solo le ultime 200): numero DDT,
   cliente, località, indirizzo, codice, vettore, borderò. Più parole restringono la ricerca
-  (`rossi 5502`). `Ristampa` riapre i
+  (`rossi 5502`). Accanto, il menu dei **mesi** (con quante spedizioni ha ciascuno) mostra tutte le
+  spedizioni di un mese, anche insieme alla ricerca. `Ristampa` riapre i
   dati nel modulo mantenendo il codice originale, senza consumare un nuovo numero. `Modifica`
   corregge vettore, sede di partenza, destinatario e colli di una spedizione già stampata (codice e
   data restano quelli originali), `Elimina` la cancella — il codice però non viene riutilizzato. Le
@@ -257,7 +258,8 @@ d'ordine, DDT del fornitore), colli, peso, prezzo netto e note. Ogni ritiro rice
   stesso indirizzo lo si riusa, senza doppioni), così la volta dopo lo si ritrova cercandolo.
 - Lo **stato** passa da «Da ritirare» a «Ritirato» con un clic nell'elenco; `Modifica` riapre il
   ritiro nel modulo, `Elimina` lo cancella.
-- La **ricerca** filtra mentre si scrive: fornitore, località, riferimento, numero, vettore, note.
+- La **ricerca** filtra mentre si scrive: fornitore, località, riferimento, numero, vettore, note; il
+  menu dei **mesi** accanto mostra i ritiri di un mese (per data del ritiro).
 - I ritiri del vettore entrano nella schermata **Costi**: riga «Ritiri presso fornitori» nel
   riepilogo per zona e nel **totale fattura** (trasporto + ritiri + gasolio), e in coda al CSV.
 
@@ -373,8 +375,8 @@ altrimenti il server.
 | POST   | `/api/costi/tariffe` | `{ vettore, zone }` — tariffe del vettore; `{ vettore, ripristina: true }` torna a quelle dell'Excel |
 | POST   | `/api/costi/gasolio` | `{ vettore, anno, mese, importo }` — gasolio del mese (vuoto o 0 lo toglie) |
 | PUT    | `/api/costi/spedizioni/<codice>` | `{ costoFattura }` e/o `{ provincia }` — costo da fattura; la provincia vale per la località |
-| GET    | `/api/storico`    | `?q=` — spedizioni che contengono le parole cercate (prime 200) |
-| GET    | `/api/ritiri`     | `?q=` — ritiri (ultimi 300 o trovati) e tariffe dei vettori |
+| GET    | `/api/storico`    | `?q=&mese=AAAA-MM` — spedizioni trovate (prime 200, o tutte quelle del mese) e mesi con spedizioni |
+| GET    | `/api/ritiri`     | `?q=&mese=AAAA-MM` — ritiri (ultimi 300, trovati o del mese), mesi con ritiri e tariffe dei vettori |
 | POST   | `/api/ritiri`     | crea un ritiro e gli assegna il numero `RI-…` |
 | PUT    | `/api/ritiri/<id>` | corregge un ritiro (anche lo stato: `richiesto` / `ritirato`) |
 | DELETE | `/api/ritiri/<id>` | elimina un ritiro |
