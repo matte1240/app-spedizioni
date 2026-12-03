@@ -39,7 +39,30 @@
     ],
   };
 
-  /** Prime due cifre del CAP → province possibili. Serve solo quando manca la sigla. */
+  /** Fasce di CAP delle province di Friuli e Veneto: [da, a, sigla]. Servono a proporre la
+      provincia quando la località non la dice. */
+  const FASCE_CAP = [
+    [33010, 33059, "UD"], [33100, 33100, "UD"],
+    [33070, 33099, "PN"], [33170, 33170, "PN"],
+    [34010, 34018, "TS"], [34100, 34151, "TS"],
+    [34070, 34079, "GO"], [34170, 34170, "GO"],
+    [30010, 30039, "VE"], [30100, 30176, "VE"],
+    [31010, 31059, "TV"], [31100, 31100, "TV"],
+    [32010, 32047, "BL"], [32100, 32100, "BL"],
+    [35010, 35048, "PD"], [35100, 35143, "PD"],
+    [36010, 36078, "VI"], [36100, 36100, "VI"],
+    [37010, 37069, "VR"], [37100, 37142, "VR"],
+    [45010, 45039, "RO"], [45100, 45100, "RO"],
+  ];
+
+  /** La provincia di un CAP di Friuli o Veneto, oppure "". */
+  function provinciaDaCap(capCitta) {
+    const n = Number(capDi(capCitta));
+    const f = n ? FASCE_CAP.find(([da, a]) => n >= da && n <= a) : null;
+    return f ? f[2] : "";
+  }
+
+  /** Prime due cifre del CAP → province possibili. Ripiego per i CAP fuori dalle fasce. */
   const CAP_PROVINCE = {
     30: ["VE"],
     31: ["TV"],
@@ -84,6 +107,40 @@
       Vuota se la località non c'è (una correzione senza località vale solo per la sua riga). */
   const chiaveLocalita = (capCitta) => String(capCitta || "").toUpperCase().replace(/\s+/g, " ").trim();
 
+  /** Le sigle delle province italiane (più le sarde soppresse, che restano negli indirizzi vecchi). */
+  const PROVINCE = new Set(
+    (
+      "AG AL AN AO AP AQ AR AT AV BA BG BI BL BN BO BR BS BT BZ CA CB CE CH CL CN CO CR CS CT CZ EN FC FE " +
+      "FG FI FM FR GE GO GR IM IS KR LC LE LI LO LT LU MB MC ME MI MN MO MS MT NA NO NU OR PA PC PD PE PG " +
+      "PI PN PO PR PT PU PV PZ RA RC RE RG RI RM RN RO SA SI SO SP SR SS SU SV TA TE TN TO TP TR TS TV UD " +
+      "VA VB VC VE VI VR VT VV CI VS OG OT"
+    ).split(" ")
+  );
+
+  /** Separa la provincia dalla località: «33017 TARCENTO-UD» → { capCitta: "33017 TARCENTO",
+      provincia: "UD" }. Una provincia già scritta a parte vince; la sigla in fondo alla località
+      si toglie solo se è una provincia italiana vera, così nessun nome di paese si spezza. */
+  function separaProvincia(capCitta, provincia) {
+    let loc = String(capCitta || "").replace(/\s+/g, " ").trim();
+    let prov = String(provincia || "").trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(prov)) prov = "";
+    // La sigla deve stare in fondo e staccata: «…-UD», «… UD», «(UD)», «UD.» o da sola.
+    const m = loc.match(/(^|[\s\-–,(]+)\(?([A-Za-z]{2})\)?\.?$/);
+    if (m && PROVINCE.has(m[2].toUpperCase())) {
+      const sigla = m[2].toUpperCase();
+      // Se la provincia scritta a parte è un'altra, la località resta com'è: meglio non perdere niente.
+      if (!prov || prov === sigla) {
+        prov = sigla;
+        loc = loc.slice(0, m.index).replace(/[\s\-–,(]+$/, "").trim();
+      }
+    }
+    return { capCitta: loc, provincia: prov };
+  }
+
+  /** La località da mostrare: «33017 TARCENTO (UD)». */
+  const localitaCompleta = (capCitta, provincia) =>
+    [String(capCitta || "").trim(), provincia ? "(" + provincia + ")" : ""].filter(Boolean).join(" ");
+
   const capDi = (capCitta) => (String(capCitta || "").match(/\b(\d{5})\b/) || [])[1] || "";
 
   const indiceZona = (tariffe, sigla) => tariffe.zone.findIndex((z) => z.province.includes(sigla));
@@ -101,7 +158,13 @@
       const i = indiceZona(tariffe, sigla);
       if (i !== -1) return { provincia: sigla, zona: tariffe.zone[i].nome, zonaIndice: i, daCap: false };
     }
-    // Ripiego sul CAP: vale solo se tutte le province possibili stanno nella stessa zona.
+    // Ripiego sul CAP: prima la fascia precisa della provincia, poi le prime due cifre
+    // (che valgono solo se tutte le province possibili stanno nella stessa zona).
+    const daCap = provinciaDaCap(capCitta);
+    if (daCap && indiceZona(tariffe, daCap) !== -1) {
+      const i = indiceZona(tariffe, daCap);
+      return { provincia: daCap, zona: tariffe.zone[i].nome, zonaIndice: i, daCap: true };
+    }
     const possibili = CAP_PROVINCE[capDi(capCitta).slice(0, 2)];
     if (possibili) {
       const indici = possibili.map((s) => indiceZona(tariffe, s));
@@ -299,6 +362,9 @@
     riepiloga,
     nelPeriodo,
     chiaveLocalita,
+    separaProvincia,
+    provinciaDaCap,
+    localitaCompleta,
     validaTariffe,
     csv,
   };

@@ -135,11 +135,13 @@ node demo/build.mjs [percorso/anagrafica.csv]
   [Ritiri presso i fornitori](#ritiri-presso-i-fornitori).
 - **Costi** — per il vettore scelto, il costo di ogni spedizione secondo le sue tariffe, con i
   riepiloghi per fascia di peso e per zona e il totale da confrontare con la sua fattura. Vedi [Costi di spedizione](#costi-di-spedizione).
-- **Anagrafica** — gli indirizzi di consegna, con una **ricerca** che filtra mentre si scrive (nome,
-  indirizzo, località, codice, P.IVA; fino a 300 righe). Ogni riga si corregge con `Modifica`
-  direttamente nella tabella (Invio salva, Esc annulla) e si può eliminare; `Nuovo indirizzo` ne
-  aggiunge uno a mano. Le spedizioni già registrate non cambiano: tengono l'indirizzo con cui sono
-  state stampate. A fianco: importazione dei destinatari da CSV (incolla il testo oppure apri un file) e i due
+- **Anagrafica** — due elenchi, scelti con i pulsanti in alto: **Clienti** (indirizzi di consegna) e
+  **Fornitori** (indirizzi di ritiro). Una **ricerca** filtra mentre si scrive (nome, indirizzo,
+  località, provincia, codice, P.IVA; fino a 300 righe). Ogni riga si corregge con `Modifica`
+  direttamente nella tabella (Invio salva, Esc annulla) e si può eliminare; `Nuovo indirizzo` /
+  `Nuovo fornitore` ne aggiunge uno a mano; `Usa` apre una nuova etichetta (clienti) o un nuovo
+  ritiro (fornitori) già compilati. Spedizioni e ritiri già registrati non cambiano: tengono
+  l'indirizzo con cui sono nati. A fianco: importazione dei destinatari da CSV (incolla il testo oppure apri un file) e i due
   elenchi dell'applicazione, uno per riga: le **sedi di partenza** e i **vettori**. L'ordine delle
   righe è quello dei pulsanti nelle altre schermate; le spedizioni già registrate tengono il vettore
   con cui sono nate, anche se lo togli dall'elenco.
@@ -195,8 +197,10 @@ spedizioni registrate nel portale e **un vettore alla volta**: si sceglie il vet
 riapre sull'ultimo scelto; la prima volta su TDE, cioè il vettore il cui nome comincia con «TDE», come «TDE Trasporti»), poi anno e mese (anche «Tutti»). Le regole
 sono quelle del foglio, in `app/costi.js`, usato sia dall'interfaccia sia dal server:
 
-- **provincia** — la sigla in fondo alla località (`33085 MANIAGO-PN`, `34074 MONFALCONE GO`).
-  Se la sigla manca (`33100 Udine`) si ricava dalle prime due cifre del CAP. Quando nemmeno così si
+- **provincia** — il campo *Prov.* della spedizione; per le spedizioni registrate prima che ci fosse,
+  la sigla in fondo alla località (`33085 MANIAGO-PN`, `34074 MONFALCONE GO`). Se manca anche quella
+  (`33100 Udine`) si ricava dal CAP, con le fasce di CAP delle province di Friuli e Veneto (UD
+  33010–33059 e 33100, PN 33070–33099 e 33170, TS, GO, VE, TV, BL, PD, VI, VR, RO). Quando nemmeno così si
   trova (`PALAZZOLO DELLO STELLA`), la si scrive a mano nella colonna *Prov.* del dettaglio: viene
   **salvata nel database per quella località** e vale per tutte le spedizioni e i ritiri verso lì,
   già registrati e futuri (maiuscole e spazi doppi non contano). Svuotare la casella la dimentica;
@@ -246,8 +250,11 @@ d'ordine, DDT del fornitore), colli, peso, prezzo netto e note. Ogni ritiro rice
 - Il **costo** è il **prezzo netto**, se lo si scrive. Altrimenti si calcola **con la stessa formula
   delle spedizioni**: zona dalla provincia, fascia dal peso, tariffe del vettore. Il modulo mostra il
   costo mentre si compila; senza prezzo netto e senza una zona riconoscibile chiede la provincia.
-- La provincia scritta in un ritiro, come quella scritta nella schermata Costi, resta in memoria per
-  quella località.
+- Il campo **Cerca in anagrafica** in cima al modulo trova, mentre si scrive, i fornitori (e anche i
+  clienti, perché un'azienda può essere tutte e due le cose): sceglierne uno compila fornitore,
+  indirizzo, località e provincia, come il destinatario nel modulo delle spedizioni.
+- **Ogni fornitore scritto in un ritiro finisce da solo nell'anagrafica Fornitori** (se c'è già lo
+  stesso indirizzo lo si riusa, senza doppioni), così la volta dopo lo si ritrova cercandolo.
 - Lo **stato** passa da «Da ritirare» a «Ritirato» con un clic nell'elenco; `Modifica` riapre il
   ritiro nel modulo, `Elimina` lo cancella.
 - La **ricerca** filtra mentre si scrive: fornitore, località, riferimento, numero, vettore, note.
@@ -275,6 +282,18 @@ a due per foglio e in 3 a quattro per foglio.
 assegnati dal server dentro una transazione, quindi senza numeri duplicati o saltati. I contatori
 ripartono da 1 a ogni anno solare.
 
+## Provincia in un campo a sé
+
+Anagrafica clienti, anagrafica fornitori, spedizioni e ritiri hanno la **provincia in un campo
+separato** dalla località. Nei moduli il campo *Prov.* sta accanto a *CAP / Città*: si compila
+scegliendo un indirizzo dall'anagrafica, altrimenti propone in grigio la sigla ricavata dalla
+località o dal CAP. Etichette, borderò ed elenchi mostrano la località come `33017 TARCENTO (UD)`.
+
+Al primo avvio dopo l'aggiornamento il server **stacca la provincia dalla località** in tutta
+l'anagrafica clienti (`33017 TARCENTO-UD` → `33017 TARCENTO` + `UD`) e scrive nel log quante righe ha
+separato; le righe senza sigla restano come sono. Le spedizioni già registrate non si toccano: sono
+documenti già stampati, e la sigla che avevano in fondo alla località continua a valere per i costi.
+
 ## Formato CSV dell'anagrafica
 
 Separatore `;`, `,` o tabulazione, con riga di intestazione:
@@ -285,7 +304,9 @@ Codice;Ragione Sociale;Indirizzo;CAP / Citta';P.IVA
 ```
 
 Le intestazioni sono riconosciute per nome (`codice`, `ragione sociale`, `indirizzo`,
-`cap / città`, `p.iva` e sinonimi); senza intestazione valgono le prime tre colonne come ragione
+`cap / città`, `provincia` / `prov`, `p.iva` e sinonimi). La provincia va in un campo a sé: se il
+gestionale la mette in fondo alla località (`33017 TARCENTO-UD`) viene staccata da sola, ma solo
+quando è la sigla di una provincia italiana, così nessun nome di paese si spezza; senza intestazione valgono le prime tre colonne come ragione
 sociale, indirizzo e città. L'importazione **sostituisce** l'anagrafica corrente.
 
 Dal gestionale esporta in CSV; se hai un file Excel, in Excel usa *Salva con nome → CSV UTF-8*.
@@ -339,8 +360,9 @@ altrimenti il server.
 | POST   | `/api/sedi`       | `{ sedi }` — elenco delle sedi di partenza                     |
 | POST   | `/api/vettori`    | `{ vettori }` — elenco dei vettori                             |
 | POST   | `/api/mittente`   | `{ mittente }` — memorizza la sede di partenza proposta a **questo utente** |
-| GET    | `/api/anagrafica` | `?q=` — indirizzi trovati (primi 300) e totale                 |
-| POST   | `/api/anagrafica` | `{ codice, ragione_sociale, indirizzo, cap_citta, piva }` — aggiunge un indirizzo |
+| GET    | `/api/anagrafica` | `?tipo=clienti|fornitori&q=` — indirizzi trovati (primi 300) e totali |
+| POST   | `/api/anagrafica` | `{ tipo, codice, ragione_sociale, indirizzo, cap_citta, provincia, piva }` — aggiunge un indirizzo |
+| GET    | `/api/fornitori`  | `?q=` — ricerca per il modulo dei ritiri: fornitori, poi clienti |
 | PUT    | `/api/anagrafica/<id>` | corregge un indirizzo                                     |
 | DELETE | `/api/anagrafica/<id>` | elimina un indirizzo                                      |
 | POST   | `/api/formato`    | `{ formato }` — etichette per foglio A4: 2 o 4                 |
