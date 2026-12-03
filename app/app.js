@@ -52,9 +52,13 @@ const stato = {
   rCerca: "",
   // anagrafica
   aCerca: "",
-  aDati: null, // { clienti, totaleClienti, limite } dal server
-  aModifica: null, // riga in modifica: { id (null se nuova), codice, ragione_sociale, indirizzo, cap_citta, piva }
+  aTipo: "clienti", // "clienti" o "fornitori"
+  aDati: null, // { tipo, righe, totali, totaleClienti, limite } dal server
+  aModifica: null, // riga in modifica: { id (null se nuova), codice, ragione_sociale, indirizzo, cap_citta, provincia, piva }
   rModulo: null, // ritiro nel modulo (nuovo o in modifica)
+  rCercaForn: "", // ricerca del fornitore in anagrafica, nel modulo
+  rTrovati: [], // fornitori (e clienti) trovati
+
   // costi
   cVista: "analisi", // "analisi" o "tariffe"
   cAnno: null, // numero o "tutti"; parte dall'anno corrente
@@ -77,7 +81,16 @@ const MM = 96 / 25.4;
 const ugualeTesto = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
 
 /** Un destinatario ancora da compilare: il modulo parte vuoto, non sul primo cliente. */
-const destinatarioVuoto = () => ({ id: null, codice: "", ragione_sociale: "", indirizzo: "", cap_citta: "" });
+const destinatarioVuoto = () => ({ id: null, codice: "", ragione_sociale: "", indirizzo: "", cap_citta: "", provincia: "" });
+
+/** La località da mostrare, con la provincia fra parentesi: «33017 TARCENTO (UD)». */
+const localita = (capCitta, provincia) => Costi.localitaCompleta(capCitta, provincia);
+
+/** La provincia da proporre nel campo Prov. quando è vuoto: la sigla in fondo alla località
+    o, per Friuli e Veneto, quella del CAP. */
+function provinciaProposta(capCitta) {
+  return Costi.separaProvincia(capCitta, "").provincia || Costi.provinciaDaCap(capCitta);
+}
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -172,7 +185,7 @@ function etichette(codice) {
       codiceCliente: c ? c.codice : "",
       nome: c ? c.ragione_sociale : "—",
       indirizzo: c ? c.indirizzo : "",
-      capCitta: c ? c.cap_citta : "",
+      capCitta: c ? localita(c.cap_citta, c.provincia) : "",
       codice,
       vettore: stato.vettore,
       ddt: stato.ddt.trim(),
@@ -201,7 +214,7 @@ function etichetteDaSpedizioni(righe) {
         codiceCliente: r.clienteCodice,
         nome: r.nome,
         indirizzo: r.indirizzo,
-        capCitta: r.capCitta,
+        capCitta: localita(r.capCitta, r.provincia),
         codice: r.codice,
         vettore: r.vettore,
         ddt: r.ddt || "",
@@ -300,7 +313,7 @@ function htmlContatto(c) {
     <button class="contact" type="button" data-cliente="${c.id}" aria-selected="${!!scelto}">
       <span class="contact-text">
         <span class="contact-name">${esc(c.ragione_sociale)}</span>
-        <span class="contact-sede">${esc([c.indirizzo, c.cap_citta].filter(Boolean).join(" · "))}</span>
+        <span class="contact-sede">${esc([c.indirizzo, localita(c.cap_citta, c.provincia)].filter(Boolean).join(" · "))}</span>
       </span>
       <span class="contact-mark">${scelto ? "SELEZIONATO" : esc(c.codice)}</span>
     </button>`;
@@ -389,9 +402,17 @@ function htmlNuova() {
           <label for="dest-indirizzo">Indirizzo di consegna</label>
           <input class="input" id="dest-indirizzo" value="${esc(d.indirizzo)}" placeholder="es. Via Roma 1">
         </div>
-        <div class="field">
-          <label for="dest-citta">CAP / Città</label>
-          <input class="input" id="dest-citta" value="${esc(d.cap_citta)}" placeholder="es. 33100 Udine">
+        <div class="campi-affiancati campi-prov">
+          <div class="field">
+            <label for="dest-citta">CAP / Città</label>
+            <input class="input" id="dest-citta" value="${esc(d.cap_citta)}" placeholder="es. 33100 Udine">
+          </div>
+          <div class="field">
+            <label for="dest-provincia">Prov.</label>
+            <input class="input input-prov-modulo" id="dest-provincia" maxlength="2" value="${esc(
+              d.provincia || ""
+            )}" placeholder="${esc(provinciaProposta(d.cap_citta))}">
+          </div>
         </div>
         <div class="rubrica-actions">
           <button class="btn btn-ghost" type="button" id="svuota-dest">Svuota destinatario</button>
@@ -594,7 +615,7 @@ function htmlPaginaBordero(b, righe, pagina, pagine, primo) {
               <td class="num">${esc(r.ddt || "—")}</td>
               <td>${esc(r.nome)}</td>
               <td>${esc(r.indirizzo)}</td>
-              <td>${esc(r.capCitta)}</td>
+              <td>${esc(localita(r.capCitta, r.provincia))}</td>
               <td class="col-colli">${r.colli}</td>
               <td class="col-peso">${esc(pesoTesto(r.peso) || "—")}</td>
             </tr>`
@@ -831,7 +852,7 @@ function htmlRigaSpedizione(s) {
       <input type="checkbox" data-sped="${esc(s.codice)}"${spuntata ? " checked" : ""}${inBordero ? " disabled" : ""}>
       <span class="contact-text">
         <span class="contact-name">${esc(s.nome)}</span>
-        <span class="contact-sede">${esc(s.codice)}${s.ddt ? " · DDT " + esc(s.ddt) : ""} · ${esc(s.capCitta)}</span>
+        <span class="contact-sede">${esc(s.codice)}${s.ddt ? " · DDT " + esc(s.ddt) : ""} · ${esc(localita(s.capCitta, s.provincia))}</span>
       </span>
       <span class="contact-mark">${
         inBordero
@@ -882,7 +903,7 @@ function htmlStorico() {
             <td class="text-muted">${esc(dataBreve(r.data))}</td>
             <td><span class="tag tag-neutral">${esc(r.vettore)}</span></td>
             <td>${esc(r.nome)}</td>
-            <td class="text-muted">${esc(r.capCitta)}</td>
+            <td class="text-muted">${esc(localita(r.capCitta, r.provincia))}</td>
             <td>${r.colli}</td>
             <td class="num text-muted">${pesoTesto(r.peso) || "—"}</td>
             <td class="num text-muted">${r.bordero ? esc(r.bordero) : "—"}</td>
@@ -914,7 +935,8 @@ function htmlRubrica() {
     <div class="rubrica-col">
       <div>
         <h2 class="page-title">Anagrafica</h2>
-        <p class="page-sub text-muted">Importa i clienti da CSV: codice, ragione sociale, indirizzo, CAP / città, P.IVA.
+        <p class="page-sub text-muted">Importa i clienti da CSV: codice, ragione sociale, indirizzo, CAP / città, provincia
+        (anche in fondo alla località, «33100 Udine-UD»: viene separata da sola), P.IVA.
         Ogni riga è un indirizzo di consegna: un cliente con più sedi ne occupa una per sede.</p>
       </div>
       <div class="field">
@@ -962,9 +984,14 @@ const CAMPI_ANAGRAFICA = [
   ["codice", "Codice", "es. 2682"],
   ["ragione_sociale", "Ragione sociale", "es. Rossi Srl"],
   ["indirizzo", "Indirizzo", "es. Via Roma 1"],
-  ["cap_citta", "CAP / Città", "es. 33100 Udine-UD"],
+  ["cap_citta", "CAP / Città", "es. 33100 Udine"],
+  ["provincia", "Prov.", "UD"],
   ["piva", "P.IVA", ""],
 ];
+
+const rigaAnagraficaVuota = () => ({
+  id: null, codice: "", ragione_sociale: "", indirizzo: "", cap_citta: "", provincia: "", piva: "",
+});
 
 /** La riga in modifica (o quella nuova, in cima): campi al posto del testo. */
 function htmlRigaAnagraficaModifica(m) {
@@ -972,7 +999,9 @@ function htmlRigaAnagraficaModifica(m) {
     <tr class="riga-attiva">
       ${CAMPI_ANAGRAFICA.map(
         ([k, , ph]) =>
-          `<td><input class="input input-cella input-anagrafica" id="a-${k}" value="${esc(m[k])}" placeholder="${esc(ph)}"></td>`
+          `<td><input class="input input-cella input-anagrafica${k === "provincia" ? " input-prov" : ""}" id="a-${k}"${
+            k === "provincia" ? ` maxlength="2"` : ""
+          } value="${esc(m[k] || "")}" placeholder="${esc(k === "provincia" ? provinciaProposta(m.cap_citta) : ph)}"></td>`
       ).join("")}
       <td class="cell-right azioni-riga">
         <button class="btn btn-ghost" type="button" id="a-salva"${m.ragione_sociale.trim() ? "" : " disabled"}>Salva</button>
@@ -985,14 +1014,30 @@ function htmlRigaAnagraficaModifica(m) {
 function htmlListaAnagrafica() {
   const d = stato.aDati;
   const m = stato.aModifica;
-  const righe = d ? d.clienti : [];
+  const righe = d ? d.righe : [];
   const cercando = !!stato.aCerca.trim();
+  const fornitori = stato.aTipo === "fornitori";
+  const totali = (d && d.totali) || {};
   return `
     <div class="rubrica-list">
       <div class="row-between">
-        <h6 class="text-muted" style="margin:0">${d ? d.totaleClienti : stato.totaleClienti} indirizzi di consegna in anagrafica</h6>
-        <button class="btn btn-secondary" type="button" id="a-nuovo"${m && !m.id ? " disabled" : ""}>Nuovo indirizzo</button>
+        <div class="chips">
+          <button class="chip" type="button" aria-pressed="${!fornitori}" data-atipo="clienti">Clienti${
+            totali.clienti != null ? ` (${totali.clienti})` : ""
+          }</button>
+          <button class="chip" type="button" aria-pressed="${fornitori}" data-atipo="fornitori">Fornitori${
+            totali.fornitori != null ? ` (${totali.fornitori})` : ""
+          }</button>
+        </div>
+        <button class="btn btn-secondary" type="button" id="a-nuovo"${m && !m.id ? " disabled" : ""}>${
+          fornitori ? "Nuovo fornitore" : "Nuovo indirizzo"
+        }</button>
       </div>
+      <p class="note text-muted">${
+        fornitori
+          ? "Gli indirizzi di ritiro: si aggiungono da soli registrando un ritiro, e nel modulo dei ritiri si ritrovano cercandoli."
+          : "Gli indirizzi di consegna: si aggiungono da soli registrando una spedizione, oppure importando il CSV."
+      }</p>
       <div class="cerca-riga">
         <input class="input" id="cerca-anagrafica" type="search" autocomplete="off" value="${esc(stato.aCerca)}"
           placeholder="Cerca per nome, indirizzo, località, codice, P.IVA…">
@@ -1023,10 +1068,13 @@ function htmlListaAnagrafica() {
               <td>${esc(c.ragione_sociale)}</td>
               <td class="text-muted">${esc(c.indirizzo)}</td>
               <td class="text-muted">${esc(c.cap_citta)}</td>
+              <td class="num">${esc(c.provincia || "")}</td>
               <td class="num text-muted">${esc(c.piva || "")}</td>
               <td class="cell-right azioni-riga">
                 <button class="btn btn-ghost" type="button" data-amodifica="${c.id}">Modifica</button>
-                <button class="btn btn-ghost" type="button" data-usa="${c.id}">Usa</button>
+                <button class="btn btn-ghost" type="button" ${fornitori ? "data-usa-fornitore" : "data-usa"}="${c.id}" title="${
+                  fornitori ? "Nuovo ritiro da questo fornitore" : "Nuova etichetta per questo indirizzo"
+                }">Usa</button>
               </td>
             </tr>`
             )
@@ -1035,8 +1083,8 @@ function htmlListaAnagrafica() {
       </table>`
           : `<p class="empty-state text-muted">${d ? (cercando ? "Nessun indirizzo corrisponde alla ricerca." : "Nessun indirizzo.") : ""}</p>`
       }
-      <p class="note text-muted">Correggere una riga non cambia le spedizioni già registrate: tengono l'indirizzo con cui
-      sono state stampate.</p>
+      <p class="note text-muted">Correggere una riga non cambia spedizioni e ritiri già registrati: tengono l'indirizzo
+      con cui sono nati.</p>
     </div>`;
 }
 
@@ -1046,7 +1094,9 @@ let timerAnagrafica = null;
 async function caricaAnagrafica() {
   const giro = ++giroAnagrafica;
   try {
-    const d = await api("/api/anagrafica?q=" + encodeURIComponent(stato.aCerca.trim()));
+    const d = await api(
+      "/api/anagrafica?tipo=" + stato.aTipo + "&q=" + encodeURIComponent(stato.aCerca.trim())
+    );
     if (giro !== giroAnagrafica) return;
     stato.aDati = d;
     stato.totaleClienti = d.totaleClienti;
@@ -1062,7 +1112,7 @@ async function salvaAnagrafica() {
   try {
     const d = await api(m.id ? "/api/anagrafica/" + m.id : "/api/anagrafica", {
       method: m.id ? "PUT" : "POST",
-      body: JSON.stringify({ ...m, q: stato.aCerca.trim() }),
+      body: JSON.stringify({ ...m, tipo: stato.aTipo, q: stato.aCerca.trim() }),
     });
     stato.aDati = d;
     stato.totaleClienti = d.totaleClienti;
@@ -1078,9 +1128,12 @@ async function salvaAnagrafica() {
 async function eliminaAnagrafica() {
   const m = stato.aModifica;
   if (!m || !m.id) return;
-  if (!confirm(`Eliminare dall'anagrafica «${m.ragione_sociale}» — ${m.cap_citta}?`)) return;
+  if (!confirm(`Eliminare dall'anagrafica «${m.ragione_sociale}» — ${localita(m.cap_citta, m.provincia)}?`)) return;
   try {
-    const d = await api("/api/anagrafica/" + m.id + "?q=" + encodeURIComponent(stato.aCerca.trim()), { method: "DELETE" });
+    const d = await api(
+      "/api/anagrafica/" + m.id + "?tipo=" + stato.aTipo + "&q=" + encodeURIComponent(stato.aCerca.trim()),
+      { method: "DELETE" }
+    );
     stato.aDati = d;
     stato.totaleClienti = d.totaleClienti;
     stato.aModifica = null;
@@ -1095,8 +1148,28 @@ async function eliminaAnagrafica() {
 view.addEventListener("click", (e) => {
   if (stato.tab !== "rubrica") return;
   const t = e.target;
+  const tipo = t.closest("[data-atipo]");
+  if (tipo) {
+    if (stato.aTipo === tipo.dataset.atipo) return;
+    stato.aTipo = tipo.dataset.atipo;
+    stato.aModifica = null;
+    stato.aDati = null;
+    stato.messaggio = null;
+    render();
+    return caricaAnagrafica();
+  }
+  const usaForn = t.closest("[data-usa-fornitore]");
+  if (usaForn) {
+    const c = stato.aDati.righe.find((x) => x.id === Number(usaForn.dataset.usaFornitore));
+    if (!c) return;
+    // Un ritiro nuovo, già compilato con questo fornitore.
+    stato.rModulo = null;
+    if (stato.rDati) stato.rModulo = ritiroVuoto();
+    stato.rFornitoreDaUsare = c;
+    return vaiA("ritiri");
+  }
   if (t.closest("#a-nuovo")) {
-    stato.aModifica = { id: null, codice: "", ragione_sociale: "", indirizzo: "", cap_citta: "", piva: "" };
+    stato.aModifica = rigaAnagraficaVuota();
     stato.messaggio = null;
     render();
     const campo = document.getElementById("a-ragione_sociale");
@@ -1105,8 +1178,8 @@ view.addEventListener("click", (e) => {
   }
   const modifica = t.closest("[data-amodifica]");
   if (modifica) {
-    const c = stato.aDati.clienti.find((x) => x.id === Number(modifica.dataset.amodifica));
-    if (c) stato.aModifica = { piva: "", ...c };
+    const c = stato.aDati.righe.find((x) => x.id === Number(modifica.dataset.amodifica));
+    if (c) stato.aModifica = { ...rigaAnagraficaVuota(), ...c };
     stato.messaggio = null;
     return render();
   }
@@ -1128,6 +1201,7 @@ view.addEventListener("input", (e) => {
     return;
   }
   if (el.id && el.id.startsWith("a-") && stato.aModifica && el.id.slice(2) in stato.aModifica) {
+    if (el.id === "a-provincia") el.value = el.value.toUpperCase();
     stato.aModifica[el.id.slice(2)] = el.value;
     const salva = document.getElementById("a-salva");
     if (salva) salva.disabled = !stato.aModifica.ragione_sociale.trim();
@@ -1509,7 +1583,8 @@ view.addEventListener("click", async (e) => {
   if (usa) {
     const id = Number(usa.dataset.usa);
     const scelto =
-      ((stato.aDati && stato.aDati.clienti) || []).find((c) => c.id === id) || stato.risultati.find((c) => c.id === id);
+      ((stato.aDati && stato.aDati.tipo === "clienti" && stato.aDati.righe) || []).find((c) => c.id === id) ||
+      stato.risultati.find((c) => c.id === id);
     if (scelto) stato.sel = { ...scelto };
     stato.ristampa = null;
     stato.listaRicerca = false;
@@ -1575,10 +1650,16 @@ view.addEventListener("input", (e) => {
     return ricercaDifferita();
   }
 
-  const campiDest = { "dest-nome": "ragione_sociale", "dest-indirizzo": "indirizzo", "dest-citta": "cap_citta" };
+  const campiDest = {
+    "dest-nome": "ragione_sociale",
+    "dest-indirizzo": "indirizzo",
+    "dest-citta": "cap_citta",
+    "dest-provincia": "provincia",
+  };
   if (campiDest[e.target.id]) {
     if (!stato.sel) stato.sel = destinatarioVuoto();
-    stato.sel[campiDest[e.target.id]] = e.target.value;
+    stato.sel[campiDest[e.target.id]] =
+      e.target.id === "dest-provincia" ? e.target.value.toUpperCase() : e.target.value;
     // Modificando i campi non si sta più puntando alla riga da cui erano stati riempiti.
     stato.sel.id = null;
     // Come per DDT e peso: l'anteprima segue quello che si scrive.
@@ -1694,6 +1775,7 @@ async function apriNelModulo(codiceSpedizione, modo) {
     ragione_sociale: r.nome,
     indirizzo: r.indirizzo,
     cap_citta: r.capCitta,
+    provincia: r.provincia || "",
   };
   vaiA("nuova");
   // Si riaggancia la riga d'anagrafica per evidenziarla nella ricerca. Il nome non basta:
@@ -1705,7 +1787,8 @@ async function apriNelModulo(codiceSpedizione, modo) {
       (c) =>
         ugualeTesto(c.ragione_sociale, r.nome) &&
         ugualeTesto(c.indirizzo, r.indirizzo) &&
-        ugualeTesto(c.cap_citta, r.capCitta)
+        ugualeTesto(c.cap_citta, r.capCitta) &&
+        ugualeTesto(c.provincia, r.provincia)
     );
     if (trovato) stato.sel = { ...trovato };
     render();
@@ -1731,6 +1814,7 @@ async function salvaModifica(poiStampa) {
         destinatario: stato.sel ? stato.sel.ragione_sociale : "",
         indirizzo: stato.sel ? stato.sel.indirizzo : "",
         capCitta: stato.sel ? stato.sel.cap_citta : "",
+        provincia: stato.sel ? stato.sel.provincia || "" : "",
         colli: stato.colli,
         ddt: stato.ddt,
         peso: stato.peso,
@@ -1837,6 +1921,7 @@ async function registra() {
       destinatario: d.ragione_sociale,
       indirizzo: d.indirizzo,
       capCitta: d.cap_citta,
+      provincia: d.provincia || "",
       colli: stato.colli,
       ddt: stato.ddt,
       peso: stato.peso,
@@ -1953,7 +2038,8 @@ function htmlAnteprimaCostoRitiro(m) {
 function htmlModuloRitiro() {
   const m = stato.rModulo;
   const pronto = !!m.fornitore.trim() && !!m.data && !!m.vettore;
-  const provinciaAuto = Costi.zonaDi(m.capCitta, tariffeRitiro(m.vettore)).provincia;
+  const provinciaAuto = provinciaProposta(m.capCitta);
+  const aperta = !!stato.rCercaForn.trim();
   return `
     <div class="ritiri-modulo">
       <h6 class="section-label">${m.id ? "Modifica ritiro" : "Nuova richiesta di ritiro"}</h6>
@@ -1979,6 +2065,34 @@ function htmlModuloRitiro() {
         </div>
       </div>
       <div class="field">
+        <label for="r-cerca-fornitore">Cerca in anagrafica</label>
+        <input class="input" id="r-cerca-fornitore" autocomplete="off" value="${esc(stato.rCercaForn)}"
+          placeholder="Fornitore o cliente: nome, città, codice…">
+        ${
+          aperta
+            ? `<div class="contact-list contact-list-ritiri">${
+                stato.rTrovati.length
+                  ? stato.rTrovati
+                      .map(
+                        (c, i) => `
+              <button class="contact" type="button" data-rforn="${i}">
+                <span class="contact-text">
+                  <span class="contact-name">${esc(c.ragione_sociale)}</span>
+                  <span class="contact-sede">${esc(
+                    [c.indirizzo, localita(c.cap_citta, c.provincia)].filter(Boolean).join(" · ")
+                  )}</span>
+                </span>
+                <span class="contact-mark">${c.tipo === "fornitore" ? "FORNITORE" : "CLIENTE"}</span>
+              </button>`
+                      )
+                      .join("")
+                  : `<div class="list-empty text-muted">Nessuno con questo nome: compila i campi qui sotto e il
+                     fornitore finirà in anagrafica.</div>`
+              }</div>`
+            : ""
+        }
+      </div>
+      <div class="field">
         <label for="r-fornitore">Fornitore</label>
         <input class="input" id="r-fornitore" value="${esc(m.fornitore)}" placeholder="es. Axalta Coating Systems Italy Srl">
       </div>
@@ -1994,7 +2108,7 @@ function htmlModuloRitiro() {
         <div class="field">
           <label for="r-provincia">Prov.</label>
           <input class="input input-prov-modulo" id="r-provincia" maxlength="2" value="${esc(m.provincia)}" placeholder="${esc(
-            provinciaAuto.length === 2 ? provinciaAuto : ""
+            provinciaAuto
           )}">
         </div>
       </div>
@@ -2063,6 +2177,10 @@ function htmlRitiri() {
     return `<div class="storico"><h2 class="page-title">Ritiri presso fornitori</h2><p class="empty-state text-muted">Caricamento…</p></div>`;
   }
   if (!stato.rModulo) stato.rModulo = ritiroVuoto();
+  if (stato.rFornitoreDaUsare) {
+    usaFornitore(stato.rFornitoreDaUsare);
+    stato.rFornitoreDaUsare = null;
+  }
   const ritiri = stato.rDati.ritiri;
   const cercando = !!stato.rCerca.trim();
   const daRitirare = ritiri.filter((r) => r.stato !== "ritirato").length;
@@ -2174,6 +2292,15 @@ view.addEventListener("click", (e) => {
     stato.rModulo.vettore = vettore.dataset.rvettore;
     return render();
   }
+  const forn = t.closest("[data-rforn]");
+  if (forn) {
+    const c = stato.rTrovati[Number(forn.dataset.rforn)];
+    if (c) usaFornitore(c);
+    render();
+    const campo = document.getElementById("r-riferimento");
+    if (campo) campo.focus();
+    return;
+  }
   if (t.closest("#r-salva")) return salvaRitiro();
   if (t.closest("#r-annulla")) {
     stato.rModulo = ritiroVuoto();
@@ -2196,9 +2323,52 @@ view.addEventListener("click", (e) => {
   if (elimina) return rimuoviRitiro(Number(elimina.dataset.relimina));
 });
 
+let timerFornitori = null;
+let giroFornitori = 0;
+
+/** Cerca fornitori (e clienti) in anagrafica mentre si scrive, come per i destinatari. */
+function cercaFornitori() {
+  clearTimeout(timerFornitori);
+  const q = stato.rCercaForn.trim();
+  if (!q) {
+    stato.rTrovati = [];
+    return;
+  }
+  timerFornitori = setTimeout(async () => {
+    const giro = ++giroFornitori;
+    try {
+      const r = await api("/api/fornitori?q=" + encodeURIComponent(q));
+      if (giro !== giroFornitori) return;
+      stato.rTrovati = r.risultati;
+      if (stato.tab === "ritiri") render();
+    } catch (err) {
+      console.error(err);
+    }
+  }, ATTESA_RICERCA);
+}
+
+/** Riempie il modulo con un indirizzo dell'anagrafica. */
+function usaFornitore(c) {
+  if (!stato.rModulo) stato.rModulo = ritiroVuoto();
+  Object.assign(stato.rModulo, {
+    fornitore: c.ragione_sociale,
+    indirizzo: c.indirizzo,
+    capCitta: c.cap_citta,
+    provincia: c.provincia || "",
+  });
+  stato.rCercaForn = "";
+  stato.rTrovati = [];
+}
+
 view.addEventListener("input", (e) => {
   if (stato.tab !== "ritiri") return;
   const el = e.target;
+  if (el.id === "r-cerca-fornitore") {
+    stato.rCercaForn = el.value;
+    render();
+    return cercaFornitori();
+  }
+  if (el.id === "r-provincia") el.value = el.value.toUpperCase();
   if (el.id === "cerca-ritiri") {
     stato.rCerca = el.value;
     clearTimeout(timerRitiri);

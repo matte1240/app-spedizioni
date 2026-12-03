@@ -266,6 +266,8 @@ select.input { appearance: none; }
 .rubrica-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .rubrica-list .cerca-riga { margin: 0; }
 .input-anagrafica { width: 100%; min-width: 70px; }
+.input-anagrafica.input-prov { width: 52px; min-width: 0; }
+.contact-list-ritiri { max-height: 260px; margin-top: 6px; }
 
 @media (max-width: 900px) {
   .nuova, .rubrica { grid-template-columns: minmax(0, 1fr); gap: 32px; }

@@ -5,13 +5,16 @@
   const LIMITE = 50;
 
   // CLIENTI_DEMO è iniettato dal build: [codice, ragione sociale, indirizzo, cap/città]
-  const anagraficaIniziale = (window.CLIENTI_DEMO || []).map((c, i) => ({
-    id: i + 1,
-    codice: c[0],
-    ragione_sociale: c[1],
-    indirizzo: c[2],
-    cap_citta: c[3],
-  }));
+  /** La provincia nel suo campo, come sul server: «33017 TARCENTO-UD» → «33017 TARCENTO» + UD. */
+  const conProvinciaSeparata = (c) => {
+    if (c.provincia !== undefined) return c;
+    const { capCitta, provincia } = window.Costi.separaProvincia(c.cap_citta, "");
+    return { ...c, cap_citta: capCitta, provincia };
+  };
+
+  const anagraficaIniziale = (window.CLIENTI_DEMO || []).map((c, i) =>
+    conProvinciaSeparata({ id: i + 1, codice: c[0], ragione_sociale: c[1], indirizzo: c[2], cap_citta: c[3] })
+  );
 
   const iniziale = () => ({
     clienti: anagraficaIniziale,
@@ -29,6 +32,8 @@
     const salvato = localStorage.getItem(CHIAVE);
     db = salvato ? JSON.parse(salvato) : iniziale();
     if (!db.clienti || !db.clienti.length) db.clienti = anagraficaIniziale;
+    db.clienti = db.clienti.map(conProvinciaSeparata);
+    db.fornitori = db.fornitori || [];
     db.bordero = db.bordero || [];
     db.contatoreBordero = db.contatoreBordero || {};
   } catch {
@@ -45,28 +50,35 @@
 
   /** Come sul server: ogni riga dell'anagrafica è un indirizzo di consegna.
       Una sede nuova si aggiunge, non sostituisce quelle che il cliente ha già. */
-  function salvaDestinatario(corpo) {
-    const dati = {
-      ragione_sociale: String(corpo.destinatario || "").trim(),
-      indirizzo: String(corpo.indirizzo || "").trim(),
-      cap_citta: String(corpo.capCitta || "").trim(),
-    };
-    if (!dati.ragione_sociale) throw new Error("Manca il destinatario");
-
+  /** Ritrova o aggiunge un indirizzo nell'anagrafica indicata (clienti o fornitori). */
+  function ritrovaOAggiungi(tipo, dati) {
     const uguale = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-    const esistente = db.clienti.find(
+    const lista = db[tipo];
+    const esistente = lista.find(
       (c) =>
         uguale(c.ragione_sociale, dati.ragione_sociale) &&
         uguale(c.indirizzo, dati.indirizzo) &&
-        uguale(c.cap_citta, dati.cap_citta)
+        uguale(c.cap_citta, dati.cap_citta) &&
+        uguale(c.provincia, dati.provincia)
     );
     if (esistente) return esistente;
-
-    const codice = db.clienti.find((c) => uguale(c.ragione_sociale, dati.ragione_sociale) && c.codice)?.codice || "";
-    const nuovo = { id: Math.max(0, ...db.clienti.map((c) => c.id)) + 1, codice, ...dati };
-    db.clienti.push(nuovo);
-    db.clienti.sort((a, b) => a.ragione_sociale.localeCompare(b.ragione_sociale, "it"));
+    const codice = lista.find((c) => uguale(c.ragione_sociale, dati.ragione_sociale) && c.codice)?.codice || "";
+    const nuovo = { id: Math.max(0, ...lista.map((c) => c.id)) + 1, codice, piva: "", ...dati };
+    lista.push(nuovo);
+    lista.sort((a, b) => a.ragione_sociale.localeCompare(b.ragione_sociale, "it"));
     return nuovo;
+  }
+
+  function salvaDestinatario(corpo) {
+    const { capCitta, provincia } = window.Costi.separaProvincia(corpo.capCitta, corpo.provincia);
+    const dati = {
+      ragione_sociale: String(corpo.destinatario || "").trim(),
+      indirizzo: String(corpo.indirizzo || "").trim(),
+      cap_citta: capCitta,
+      provincia,
+    };
+    if (!dati.ragione_sociale) throw new Error("Manca il destinatario");
+    return ritrovaOAggiungi("clienti", dati);
   }
 
   function cerca(q) {
@@ -230,7 +242,10 @@
         codice: val("codice").replace(/\.0$/, ""),
         ragione_sociale: ragione,
         indirizzo: val("indirizzo"),
-        cap_citta: val("cap_citta"),
+        ...(() => {
+          const { capCitta, provincia } = window.Costi.separaProvincia(val("cap_citta"), val("provincia"));
+          return { cap_citta: capCitta, provincia };
+        })(),
       });
     });
     return out;
@@ -247,9 +262,14 @@
     provincia: provinciaDi(r.provincia, r.capCitta),
   });
 
-  function ricordaProvincia(r) {
-    const chiave = window.Costi.chiaveLocalita(r.capCitta);
-    if (r.provincia && chiave) db.province = { ...(db.province || {}), [chiave]: r.provincia };
+  /** Il fornitore di un ritiro finisce nell'anagrafica fornitori, come sul server. */
+  function ricordaFornitore(r) {
+    ritrovaOAggiungi("fornitori", {
+      ragione_sociale: r.fornitore,
+      indirizzo: r.indirizzo,
+      cap_citta: r.capCitta,
+      provincia: r.provincia,
+    });
   }
 
   /** Ogni parola cercata deve comparire in almeno un campo. */
@@ -268,19 +288,34 @@
       codice: testo(b.codice, 40),
       ragione_sociale: testo(b.ragione_sociale, 160),
       indirizzo: testo(b.indirizzo, 200),
-      cap_citta: testo(b.cap_citta, 120),
+      ...(() => {
+        const { capCitta, provincia } = window.Costi.separaProvincia(testo(b.cap_citta, 120), testo(b.provincia, 2));
+        return { cap_citta: capCitta, provincia };
+      })(),
       piva: testo(b.piva, 40),
     };
     if (!c.ragione_sociale) throw new Error("Manca la ragione sociale");
     return c;
   }
 
-  function datiAnagrafica(q) {
-    const parole = String(q || "").trim().toLowerCase();
-    const trovati = db.clienti
-      .filter((c) => corrisponde(parole, [c.ragione_sociale, c.indirizzo, c.cap_citta, c.codice, c.piva]))
-      .sort((a, b) => a.ragione_sociale.localeCompare(b.ragione_sociale, "it"));
-    return { clienti: trovati.slice(0, 300), totaleClienti: db.clienti.length, limite: 300 };
+  const tipoAnagrafica = (t) => (t === "fornitori" ? "fornitori" : "clienti");
+
+  function cercaIn(tipo, q, limite) {
+    return db[tipo]
+      .filter((c) => corrisponde(q, [c.ragione_sociale, c.indirizzo, c.cap_citta, c.provincia, c.codice, c.piva]))
+      .sort((a, b) => a.ragione_sociale.localeCompare(b.ragione_sociale, "it"))
+      .slice(0, limite);
+  }
+
+  function datiAnagrafica(tipo, q) {
+    const t = tipoAnagrafica(tipo);
+    return {
+      tipo: t,
+      righe: cercaIn(t, q, 300),
+      totali: { clienti: db.clienti.length, fornitori: db.fornitori.length },
+      totaleClienti: db.clienti.length,
+      limite: 300,
+    };
   }
 
   function ritiroValido(b) {
@@ -289,8 +324,10 @@
     if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) throw new Error("Manca la data del ritiro");
     if (!testo(b.vettore, 80)) throw new Error("Manca il vettore");
     if (!testo(b.fornitore, 160)) throw new Error("Manca il fornitore");
-    const provincia = testo(b.provincia, 2).toUpperCase();
-    if (provincia && !/^[A-Z]{2}$/.test(provincia)) throw new Error("La provincia è una sigla di due lettere");
+    if (testo(b.provincia, 3) && !/^[A-Za-z]{2}$/.test(testo(b.provincia, 3))) {
+      throw new Error("La provincia è una sigla di due lettere");
+    }
+    const { capCitta, provincia } = window.Costi.separaProvincia(testo(b.capCitta, 120), testo(b.provincia, 2));
     const prezzo = window.Costi.numero(b.prezzoNetto);
     if (prezzo != null && prezzo < 0) throw new Error("Prezzo netto non valido");
     return {
@@ -298,7 +335,7 @@
       vettore: testo(b.vettore, 80),
       fornitore: testo(b.fornitore, 160),
       indirizzo: testo(b.indirizzo, 200),
-      capCitta: testo(b.capCitta, 120),
+      capCitta,
       provincia,
       riferimento: testo(b.riferimento, 80),
       colli: Math.max(1, Math.min(99, Number(b.colli) || 1)),
@@ -457,6 +494,7 @@
         nome: c.ragione_sociale,
         indirizzo: c.indirizzo,
         capCitta: c.cap_citta,
+        provincia: c.provincia,
         colli: Math.max(1, Math.min(99, Number(corpo.colli) || 1)),
         ddt,
         peso: pesoValido(corpo.peso),
@@ -483,6 +521,7 @@
         nome: c.ragione_sociale,
         indirizzo: c.indirizzo,
         capCitta: c.cap_citta,
+        provincia: c.provincia,
         colli: Math.max(1, Math.min(99, Number(corpo.colli) || 1)),
         ddt,
         peso: pesoValido(corpo.peso),
@@ -519,7 +558,7 @@
           ddt: s.ddt,
           peso: s.peso,
           costoFattura: s.costoFattura == null ? null : s.costoFattura,
-          provincia: provinciaDi(s.provinciaCosti, s.capCitta),
+          provincia: provinciaDi(s.provinciaCosti, s.capCitta) || s.provincia || "",
         }));
       const anni = new Set([new Date().getFullYear()]);
       tutte.forEach((r) => anni.add(Number(r.data.slice(0, 4))));
@@ -596,25 +635,34 @@
     }
 
     /* — anagrafica: ricerca e modifica delle righe — */
-    if (rotta === "/api/anagrafica" && metodo === "GET") return datiAnagrafica(q);
+    const parametri = new URLSearchParams(query || "");
+    if (rotta === "/api/anagrafica" && metodo === "GET") return datiAnagrafica(parametri.get("tipo"), q);
+
+    if (rotta === "/api/fornitori" && metodo === "GET") {
+      const fornitori = cercaIn("fornitori", q, 30).map((r) => ({ ...r, tipo: "fornitore" }));
+      const clienti = q.trim() ? cercaIn("clienti", q, 20).map((r) => ({ ...r, tipo: "cliente" })) : [];
+      return { risultati: fornitori.concat(clienti) };
+    }
 
     if (rotta === "/api/anagrafica" && metodo === "POST") {
+      const t = tipoAnagrafica(corpo.tipo);
       const c = clienteValido(corpo);
-      const id = db.clienti.reduce((n, x) => Math.max(n, x.id), 0) + 1;
-      db.clienti = db.clienti.concat({ id, ...c });
+      const id = db[t].reduce((n, x) => Math.max(n, x.id), 0) + 1;
+      db[t] = db[t].concat({ id, ...c });
       salva();
-      return { id, ...datiAnagrafica(corpo.q) };
+      return { id, ...datiAnagrafica(t, corpo.q) };
     }
 
     if (rotta.startsWith("/api/anagrafica/") && (metodo === "PUT" || metodo === "DELETE")) {
       const id = Number(rotta.slice("/api/anagrafica/".length));
-      const i = db.clienti.findIndex((x) => x.id === id);
+      const t = tipoAnagrafica(metodo === "DELETE" ? parametri.get("tipo") : corpo.tipo);
+      const i = db[t].findIndex((x) => x.id === id);
       if (i === -1) throw new Error("indirizzo inesistente");
-      db.clienti = db.clienti.slice();
-      if (metodo === "DELETE") db.clienti.splice(i, 1);
-      else db.clienti[i] = { id, ...clienteValido(corpo) };
+      db[t] = db[t].slice();
+      if (metodo === "DELETE") db[t].splice(i, 1);
+      else db[t][i] = { id, ...clienteValido(corpo) };
       salva();
-      return datiAnagrafica(metodo === "DELETE" ? q : corpo.q);
+      return datiAnagrafica(t, metodo === "DELETE" ? q : corpo.q);
     }
 
     /* — ricerca e ritiri, come sul server — */
@@ -640,7 +688,7 @@
       db.ritiri = db.ritiri || [];
       db.ritiriId = (db.ritiriId || 0) + 1;
       db.ritiri.push({ id: db.ritiriId, numero, ...r });
-      ricordaProvincia(r);
+      ricordaFornitore(r);
       salva();
       return { numero, ...datiRitiri(corpo.q) };
     }
@@ -653,7 +701,7 @@
       else {
         const r = ritiroValido(corpo);
         db.ritiri[i] = { ...db.ritiri[i], ...r };
-        ricordaProvincia(r);
+        ricordaFornitore(r);
       }
       salva();
       return datiRitiri(metodo === "DELETE" ? q : corpo.q);

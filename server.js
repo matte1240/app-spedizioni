@@ -22,6 +22,17 @@ db.exec(`
     piva TEXT NOT NULL DEFAULT ''
   );
   CREATE INDEX IF NOT EXISTS idx_clienti_nome ON clienti (ragione_sociale);
+  -- Anagrafica dei fornitori presso cui si fanno i ritiri: stessa forma dei clienti.
+  CREATE TABLE IF NOT EXISTS fornitori (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    codice TEXT NOT NULL DEFAULT '',
+    ragione_sociale TEXT NOT NULL,
+    indirizzo TEXT NOT NULL DEFAULT '',
+    cap_citta TEXT NOT NULL DEFAULT '',
+    provincia TEXT NOT NULL DEFAULT '',
+    piva TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS idx_fornitori_nome ON fornitori (ragione_sociale);
   CREATE TABLE IF NOT EXISTS sedi (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     nome TEXT NOT NULL UNIQUE,
@@ -126,6 +137,27 @@ function migra() {
   }
   if (!colonne("spedizioni").includes("provincia_costi")) {
     db.exec("ALTER TABLE spedizioni ADD COLUMN provincia_costi TEXT NOT NULL DEFAULT ''");
+  }
+  // Provincia in un campo a sé. Le spedizioni già registrate restano come sono (la sigla,
+  // se c'era, è ancora nella località); in anagrafica la si stacca dalla località.
+  if (!colonne("spedizioni").includes("provincia")) {
+    db.exec("ALTER TABLE spedizioni ADD COLUMN provincia TEXT NOT NULL DEFAULT ''");
+  }
+  if (!colonne("clienti").includes("provincia")) {
+    db.exec("ALTER TABLE clienti ADD COLUMN provincia TEXT NOT NULL DEFAULT ''");
+    const righe = db.prepare("SELECT id, cap_citta FROM clienti").all();
+    const aggiorna = db.prepare("UPDATE clienti SET cap_citta = ?, provincia = ? WHERE id = ?");
+    let separate = 0;
+    db.exec("BEGIN");
+    for (const r of righe) {
+      const { capCitta, provincia } = Costi.separaProvincia(r.cap_citta, "");
+      if (provincia) {
+        aggiorna.run(capCitta, provincia, r.id);
+        separate++;
+      }
+    }
+    db.exec("COMMIT");
+    console.log(`Anagrafica: provincia separata dalla località in ${separate} righe su ${righe.length}.`);
   }
   // contatore: da una riga per anno a una riga per (tipo, anno).
   if (!colonne("contatore").includes("tipo")) {
@@ -315,6 +347,7 @@ const COLONNE = {
   ragione_sociale: /^(ragione ?sociale|nome|cliente|destinatario|denominazione)$/,
   indirizzo: /^(indirizzo|via|recapito)$/,
   cap_citta: /^(cap ?\/? ?citt[àa]'?|citt[àa]|localit[àa]|comune|cap)$/,
+  provincia: /^(prov\.?|provincia|sigla ?prov(incia)?)$/,
   piva: /^(p\.? ?iva|partita ?iva|piva|vat)$/,
 };
 
@@ -348,11 +381,14 @@ function parseCsv(text) {
     const val = (campo) => (mappa[campo] !== undefined ? campi[mappa[campo]] || "" : "");
     const ragione = val("ragione_sociale");
     if (!ragione) continue;
+    // La provincia va nel suo campo, anche quando il gestionale la mette in fondo alla località.
+    const { capCitta, provincia } = Costi.separaProvincia(val("cap_citta"), val("provincia"));
     const cliente = {
       codice: val("codice").replace(/\.0$/, ""),
       ragione_sociale: ragione,
       indirizzo: val("indirizzo"),
-      cap_citta: val("cap_citta"),
+      cap_citta: capCitta,
+      provincia,
       piva: val("piva"),
     };
     const chiave = cliente.codice || cliente.ragione_sociale + "|" + cliente.indirizzo;
@@ -400,9 +436,9 @@ const importaClienti = (clienti) =>
   inTransazione(() => {
     db.prepare("DELETE FROM clienti").run();
     const ins = db.prepare(
-      "INSERT INTO clienti (codice, ragione_sociale, indirizzo, cap_citta, piva) VALUES (?, ?, ?, ?, ?)"
+      "INSERT INTO clienti (codice, ragione_sociale, indirizzo, cap_citta, provincia, piva) VALUES (?, ?, ?, ?, ?, ?)"
     );
-    for (const c of clienti) ins.run(c.codice, c.ragione_sociale, c.indirizzo, c.cap_citta, c.piva);
+    for (const c of clienti) ins.run(c.codice, c.ragione_sociale, c.indirizzo, c.cap_citta, c.provincia, c.piva);
   });
 
 /** Sostituisce un elenco di nomi ordinati (sedi o vettori). */
@@ -432,8 +468,8 @@ const creaSpedizione = (sp) =>
     db.prepare(
       `INSERT INTO spedizioni
          (codice, creato_at, vettore, mittente, cliente_codice, destinatario, indirizzo, cap_citta,
-          colli, ddt, peso)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          provincia, colli, ddt, peso)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       codice,
       new Date().toISOString(),
@@ -443,6 +479,7 @@ const creaSpedizione = (sp) =>
       sp.destinatario,
       sp.indirizzo,
       sp.cap_citta,
+      sp.provincia,
       sp.colli,
       sp.ddt,
       sp.peso
@@ -458,7 +495,7 @@ const aggiornaSpedizione = (codice, sp) =>
     if (riga.bordero) throw new ErroreHttp(409, "La spedizione è nel borderò " + riga.bordero + ": non è più modificabile.");
     db.prepare(
       `UPDATE spedizioni SET vettore = ?, mittente = ?, cliente_codice = ?, destinatario = ?,
-              indirizzo = ?, cap_citta = ?, colli = ?, ddt = ?, peso = ?
+              indirizzo = ?, cap_citta = ?, provincia = ?, colli = ?, ddt = ?, peso = ?
        WHERE codice = ?`
     ).run(
       sp.vettore,
@@ -467,6 +504,7 @@ const aggiornaSpedizione = (codice, sp) =>
       sp.destinatario,
       sp.indirizzo,
       sp.cap_citta,
+      sp.provincia,
       sp.colli,
       sp.ddt,
       sp.peso,
@@ -550,7 +588,7 @@ function prossimoCodice() {
 }
 
 const RIGA_SPEDIZIONE = `SELECT codice, creato_at, vettore, mittente, cliente_codice, destinatario,
-                                indirizzo, cap_citta, colli, ddt, peso, bordero FROM spedizioni`;
+                                indirizzo, cap_citta, provincia, colli, ddt, peso, bordero FROM spedizioni`;
 
 const mappaSpedizione = (r) => ({
   codice: r.codice,
@@ -561,6 +599,7 @@ const mappaSpedizione = (r) => ({
   nome: r.destinatario,
   indirizzo: r.indirizzo,
   capCitta: r.cap_citta,
+  provincia: r.provincia,
   colli: r.colli,
   ddt: r.ddt,
   peso: r.peso,
@@ -640,14 +679,23 @@ function giornate(limite = 30) {
 
 const LIMITE_RICERCA = 50;
 
-/** Ricerca in anagrafica: ogni parola deve comparire in nome, indirizzo, località, codice
-    o P.IVA. Prima chi ha la ragione sociale che comincia con il testo cercato. */
-function cercaClienti(q, limite = LIMITE_RICERCA) {
+/* — anagrafiche: clienti (indirizzi di consegna) e fornitori (indirizzi di ritiro) —
+   Le due tabelle hanno la stessa forma; ogni riga è un indirizzo, non un'azienda. */
+
+const ANAGRAFICHE = { clienti: "clienti", fornitori: "fornitori" };
+const tabellaAnagrafica = (tipo) => ANAGRAFICHE[tipo] || "clienti";
+const CAMPI_ANAGRAFICA = ["codice", "ragione_sociale", "indirizzo", "cap_citta", "provincia", "piva"];
+
+/** Ricerca: ogni parola deve comparire in nome, indirizzo, località, provincia, codice o
+    P.IVA. Prima chi ha la ragione sociale che comincia con il testo cercato. */
+function cercaAnagrafica(tabella, q, limite = LIMITE_RICERCA) {
   const query = String(q || "").trim();
-  const { dove, valori } = condizioneRicerca(query, ["ragione_sociale", "cap_citta", "indirizzo", "codice", "piva"]);
+  const { dove, valori } = condizioneRicerca(query, [
+    "ragione_sociale", "cap_citta", "provincia", "indirizzo", "codice", "piva",
+  ]);
   return db
     .prepare(
-      `SELECT id, codice, ragione_sociale, indirizzo, cap_citta, piva FROM clienti
+      `SELECT id, ${CAMPI_ANAGRAFICA.join(", ")} FROM ${tabella}
        WHERE ${dove}
        ORDER BY CASE WHEN ragione_sociale LIKE ? THEN 0 ELSE 1 END, ragione_sociale, cap_citta
        LIMIT ?`
@@ -655,89 +703,106 @@ function cercaClienti(q, limite = LIMITE_RICERCA) {
     .all(...valori, query.replace(/[%_]/g, "") + "%", limite);
 }
 
-/** Una riga d'anagrafica scritta a mano: la ragione sociale è obbligatoria. */
-function clienteValido(b) {
+const cercaClienti = (q, limite) => cercaAnagrafica("clienti", q, limite);
+
+/** Una riga d'anagrafica scritta a mano: la ragione sociale è obbligatoria, la provincia
+    va nel suo campo anche se è stata scritta in fondo alla località. */
+function anagraficaValida(b) {
   const testo = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+  const { capCitta, provincia } = Costi.separaProvincia(testo(b.cap_citta, 120), testo(b.provincia, 2));
   const c = {
     codice: testo(b.codice, 40),
     ragione_sociale: testo(b.ragione_sociale, 160),
     indirizzo: testo(b.indirizzo, 200),
-    cap_citta: testo(b.cap_citta, 120),
+    cap_citta: capCitta,
+    provincia,
     piva: testo(b.piva, 40),
   };
   if (!c.ragione_sociale) throw new ErroreHttp(400, "Manca la ragione sociale");
+  if (testo(b.provincia, 3) && !provincia) throw new ErroreHttp(400, "La provincia è una sigla di due lettere");
   return c;
 }
 
-const CAMPI_CLIENTE = ["codice", "ragione_sociale", "indirizzo", "cap_citta", "piva"];
-
-function aggiungiCliente(c) {
+function aggiungiAnagrafica(tabella, c) {
   const ins = db
-    .prepare(`INSERT INTO clienti (${CAMPI_CLIENTE.join(", ")}) VALUES (${CAMPI_CLIENTE.map(() => "?").join(", ")})`)
-    .run(...CAMPI_CLIENTE.map((k) => c[k]));
+    .prepare(`INSERT INTO ${tabella} (${CAMPI_ANAGRAFICA.join(", ")}) VALUES (${CAMPI_ANAGRAFICA.map(() => "?").join(", ")})`)
+    .run(...CAMPI_ANAGRAFICA.map((k) => c[k]));
   return Number(ins.lastInsertRowid);
 }
 
-/** Corregge una riga d'anagrafica. Le spedizioni già registrate tengono l'indirizzo con
-    cui sono nate: l'etichetta stampata non cambia. */
-function modificaCliente(id, c) {
+/** Corregge una riga d'anagrafica. Spedizioni e ritiri già registrati tengono l'indirizzo
+    con cui sono nati: l'etichetta stampata non cambia. */
+function modificaAnagrafica(tabella, id, c) {
   const esito = db
-    .prepare(`UPDATE clienti SET ${CAMPI_CLIENTE.map((k) => k + " = ?").join(", ")} WHERE id = ?`)
-    .run(...CAMPI_CLIENTE.map((k) => c[k]), id);
+    .prepare(`UPDATE ${tabella} SET ${CAMPI_ANAGRAFICA.map((k) => k + " = ?").join(", ")} WHERE id = ?`)
+    .run(...CAMPI_ANAGRAFICA.map((k) => c[k]), id);
   if (!esito.changes) throw new ErroreHttp(404, "indirizzo inesistente");
 }
 
-function eliminaCliente(id) {
-  const esito = db.prepare("DELETE FROM clienti WHERE id = ?").run(id);
+function eliminaAnagrafica(tabella, id) {
+  const esito = db.prepare(`DELETE FROM ${tabella} WHERE id = ?`).run(id);
   if (!esito.changes) throw new ErroreHttp(404, "indirizzo inesistente");
 }
+
+const contaRighe = (tabella) => db.prepare(`SELECT COUNT(*) n FROM ${tabella}`).get().n;
+const contaClienti = () => contaRighe("clienti");
 
 /** Risposta della schermata Anagrafica: le righe trovate e quante sono in tutto. */
 const LIMITE_ANAGRAFICA = 300;
-const datiAnagrafica = (q) => ({
-  clienti: cercaClienti(q, LIMITE_ANAGRAFICA),
-  totaleClienti: contaClienti(),
+const datiAnagrafica = (tipo, q) => ({
+  tipo: tabellaAnagrafica(tipo),
+  righe: cercaAnagrafica(tabellaAnagrafica(tipo), q, LIMITE_ANAGRAFICA),
+  totali: { clienti: contaRighe("clienti"), fornitori: contaRighe("fornitori") },
+  totaleClienti: contaRighe("clienti"),
   limite: LIMITE_ANAGRAFICA,
 });
 
-const contaClienti = () => db.prepare("SELECT COUNT(*) n FROM clienti").get().n;
+/** Ritrova o aggiunge un indirizzo in anagrafica (clienti per le spedizioni, fornitori per
+    i ritiri): se la quaterna nome + indirizzo + località + provincia c'è già, è la stessa
+    sede e la si riusa; altrimenti si aggiunge una riga, senza mai sovrascriverne un'altra.
+    Una sede nuova di un'azienda già nota si porta dietro il suo codice. */
+function ritrovaOAggiungi(tabella, dati) {
+  const esistente = db
+    .prepare(
+      `SELECT id, codice FROM ${tabella}
+        WHERE ragione_sociale = ? COLLATE NOCASE
+          AND indirizzo = ? COLLATE NOCASE
+          AND cap_citta = ? COLLATE NOCASE
+          AND provincia = ? COLLATE NOCASE`
+    )
+    .get(dati.ragione_sociale, dati.indirizzo, dati.cap_citta, dati.provincia);
+  if (esistente) return { id: esistente.id, codice: esistente.codice, ...dati };
 
-function cliente(id) {
-  return db.prepare("SELECT id, codice, ragione_sociale, indirizzo, cap_citta FROM clienti WHERE id = ?").get(id) || null;
+  const codice =
+    db
+      .prepare(`SELECT codice FROM ${tabella} WHERE ragione_sociale = ? COLLATE NOCASE AND codice <> '' LIMIT 1`)
+      .get(dati.ragione_sociale)?.codice || "";
+  const id = aggiungiAnagrafica(tabella, { ...dati, codice, piva: "" });
+  return { id, codice, ...dati };
 }
 
-/** In anagrafica ogni riga è un indirizzo di consegna, non un cliente: lo stesso
-    cliente può avere più sedi, e quella che si scrive qui non ne sostituisce un'altra.
-    Se l'indirizzo c'è già lo si riusa, altrimenti si aggiunge. Restituisce la riga da
+/** Il destinatario di una spedizione finisce in anagrafica clienti; restituisce la riga da
     mettere in etichetta. */
 function salvaDestinatario(b) {
+  const { capCitta, provincia } = Costi.separaProvincia(b.capCitta, b.provincia);
   const dati = {
     ragione_sociale: String(b.destinatario || "").trim(),
     indirizzo: String(b.indirizzo || "").trim(),
-    cap_citta: String(b.capCitta || "").trim(),
+    cap_citta: capCitta,
+    provincia,
   };
   if (!dati.ragione_sociale) throw Object.assign(new Error("Manca il destinatario"), { stato: 400 });
+  return ritrovaOAggiungi("clienti", dati);
+}
 
-  // La destinazione è la terna nome + indirizzo + località: se coincide, è la stessa sede.
-  const esistente = db
-    .prepare(
-      `SELECT id, codice FROM clienti
-        WHERE ragione_sociale = ? COLLATE NOCASE
-          AND indirizzo = ? COLLATE NOCASE
-          AND cap_citta = ? COLLATE NOCASE`
-    )
-    .get(dati.ragione_sociale, dati.indirizzo, dati.cap_citta);
-  if (esistente) return { id: esistente.id, codice: esistente.codice, ...dati };
-
-  // Sede nuova di un cliente già noto: si porta dietro il suo codice.
-  const codice =
-    db
-      .prepare("SELECT codice FROM clienti WHERE ragione_sociale = ? COLLATE NOCASE AND codice <> '' LIMIT 1")
-      .get(dati.ragione_sociale)?.codice || "";
-  const ins = db
-    .prepare("INSERT INTO clienti (codice, ragione_sociale, indirizzo, cap_citta, piva) VALUES (?, ?, ?, ?, '')")
-    .run(codice, dati.ragione_sociale, dati.indirizzo, dati.cap_citta);
-  return { id: Number(ins.lastInsertRowid), codice, ...dati };
+/** Ricerca per il modulo dei ritiri: prima i fornitori, poi i clienti (un'azienda può
+    essere tutte e due le cose). */
+function cercaFornitori(q) {
+  const fornitori = cercaAnagrafica("fornitori", q, 30).map((r) => ({ ...r, tipo: "fornitore" }));
+  const clienti = String(q || "").trim()
+    ? cercaAnagrafica("clienti", q, 20).map((r) => ({ ...r, tipo: "cliente" }))
+    : [];
+  return fornitori.concat(clienti);
 }
 
 /** La sede di partenza proposta è di ciascun utente: quella che sceglie un collega non
@@ -846,7 +911,7 @@ function datiCosti({ anno, mese, vettore }) {
   const province = provinceLocalita();
   const tutte = db
     .prepare(
-      `SELECT codice, creato_at, destinatario, cap_citta, ddt, peso, costo_fattura, provincia_costi
+      `SELECT codice, creato_at, destinatario, cap_citta, provincia, ddt, peso, costo_fattura, provincia_costi
        FROM spedizioni WHERE vettore = ? ORDER BY creato_at, id`
     )
     .all(v)
@@ -858,7 +923,8 @@ function datiCosti({ anno, mese, vettore }) {
       ddt: r.ddt,
       peso: r.peso,
       costoFattura: r.costo_fattura,
-      provincia: provinciaDi(r.provincia_costi, r.cap_citta, province),
+      // Correzione a mano della riga, poi della località, poi il campo Provincia.
+      provincia: provinciaDi(r.provincia_costi, r.cap_citta, province) || r.provincia,
     }));
   const ritiri = db
     .prepare(`${RIGA_RITIRO} WHERE vettore = ? ORDER BY data, id`)
@@ -900,7 +966,7 @@ const LIMITE_STORICO = 200;
 /** Spedizioni che contengono il testo cercato: codice, DDT, cliente, località, vettore… */
 function cercaSpedizioni(q) {
   const { dove, valori } = condizioneRicerca(q, [
-    "codice", "ddt", "destinatario", "indirizzo", "cap_citta", "vettore", "bordero", "cliente_codice", "mittente",
+    "codice", "ddt", "destinatario", "indirizzo", "cap_citta", "provincia", "vettore", "bordero", "cliente_codice", "mittente",
   ]);
   return db
     .prepare(`${RIGA_SPEDIZIONE} WHERE ${dove} ORDER BY id DESC LIMIT ?`)
@@ -942,8 +1008,11 @@ function ritiroValido(b) {
   if (!vettore) throw new ErroreHttp(400, "Manca il vettore");
   const fornitore = testo(b.fornitore, 160);
   if (!fornitore) throw new ErroreHttp(400, "Manca il fornitore");
-  const provincia = testo(b.provincia, 2).toUpperCase();
-  if (provincia && !/^[A-Z]{2}$/.test(provincia)) throw new ErroreHttp(400, "La provincia è una sigla di due lettere");
+  if (testo(b.provincia, 3) && !/^[A-Za-z]{2}$/.test(testo(b.provincia, 3))) {
+    throw new ErroreHttp(400, "La provincia è una sigla di due lettere");
+  }
+  // La provincia va nel suo campo, anche se è stata scritta in fondo alla località.
+  const { capCitta, provincia } = Costi.separaProvincia(testo(b.capCitta, 120), testo(b.provincia, 2));
   const prezzo = Costi.numero(b.prezzoNetto);
   if (prezzo != null && (prezzo < 0 || prezzo > 1e6)) throw new ErroreHttp(400, "Prezzo netto non valido");
   return {
@@ -951,7 +1020,7 @@ function ritiroValido(b) {
     vettore,
     fornitore,
     indirizzo: testo(b.indirizzo, 200),
-    cap_citta: testo(b.capCitta, 120),
+    cap_citta: capCitta,
     provincia,
     riferimento: testo(b.riferimento, 80),
     colli: Math.max(1, Math.min(99, Number(b.colli) || 1)),
@@ -967,9 +1036,15 @@ const CAMPI_RITIRO = [
   "prezzo_netto", "note", "stato",
 ];
 
-/** Una provincia scritta nel ritiro vale anche per le prossime volte verso quella località. */
-function ricordaProvinciaRitiro(r) {
-  if (r.provincia) salvaProvinciaLocalita(r.cap_citta, r.provincia);
+/** Il fornitore di un ritiro finisce nell'anagrafica fornitori (se non c'è già), così la
+    volta dopo lo si ritrova cercandolo e il modulo si compila da solo. */
+function ricordaFornitore(r) {
+  ritrovaOAggiungi("fornitori", {
+    ragione_sociale: r.fornitore,
+    indirizzo: r.indirizzo,
+    cap_citta: r.cap_citta,
+    provincia: r.provincia,
+  });
 }
 
 const creaRitiro = (r) =>
@@ -980,7 +1055,7 @@ const creaRitiro = (r) =>
       `INSERT INTO ritiri (numero, creato_at, ${CAMPI_RITIRO.join(", ")})
        VALUES (?, ?, ${CAMPI_RITIRO.map(() => "?").join(", ")})`
     ).run(numero, new Date().toISOString(), ...CAMPI_RITIRO.map((c) => r[c]));
-    ricordaProvinciaRitiro(r);
+    ricordaFornitore(r);
     return numero;
   });
 
@@ -991,7 +1066,7 @@ const aggiornaRitiro = (id, r) =>
       ...CAMPI_RITIRO.map((c) => r[c]),
       id
     );
-    ricordaProvinciaRitiro(r);
+    ricordaFornitore(r);
   });
 
 function eliminaRitiro(id) {
@@ -1264,15 +1339,19 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { clienti: cercaClienti(url.searchParams.get("q")), totaleClienti: contaClienti() });
     }
 
+    if (url.pathname === "/api/fornitori" && req.method === "GET") {
+      return json(res, 200, { risultati: cercaFornitori(url.searchParams.get("q")) });
+    }
+
     if (url.pathname === "/api/anagrafica" && req.method === "GET") {
-      return json(res, 200, datiAnagrafica(url.searchParams.get("q")));
+      return json(res, 200, datiAnagrafica(url.searchParams.get("tipo"), url.searchParams.get("q")));
     }
 
     if (url.pathname === "/api/anagrafica" && req.method === "POST") {
       const b = JSON.parse((await leggiCorpo(req, 16 * 1024)) || "{}");
       try {
-        const id = aggiungiCliente(clienteValido(b));
-        return json(res, 200, { id, ...datiAnagrafica(b.q) });
+        const id = aggiungiAnagrafica(tabellaAnagrafica(b.tipo), anagraficaValida(b));
+        return json(res, 200, { id, ...datiAnagrafica(b.tipo, b.q) });
       } catch (e) {
         return json(res, e.stato || 400, { errore: e.message });
       }
@@ -1283,12 +1362,13 @@ const server = http.createServer(async (req, res) => {
       if (!Number.isInteger(id) || id <= 0) return json(res, 400, { errore: "indirizzo sconosciuto" });
       try {
         if (req.method === "DELETE") {
-          eliminaCliente(id);
-          return json(res, 200, datiAnagrafica(url.searchParams.get("q")));
+          const tipo = url.searchParams.get("tipo");
+          eliminaAnagrafica(tabellaAnagrafica(tipo), id);
+          return json(res, 200, datiAnagrafica(tipo, url.searchParams.get("q")));
         }
         const b = JSON.parse((await leggiCorpo(req, 16 * 1024)) || "{}");
-        modificaCliente(id, clienteValido(b));
-        return json(res, 200, datiAnagrafica(b.q));
+        modificaAnagrafica(tabellaAnagrafica(b.tipo), id, anagraficaValida(b));
+        return json(res, 200, datiAnagrafica(b.tipo, b.q));
       } catch (e) {
         return json(res, e.stato || 400, { errore: e.message });
       }
@@ -1348,6 +1428,7 @@ const server = http.createServer(async (req, res) => {
         destinatario: c.ragione_sociale,
         indirizzo: c.indirizzo,
         cap_citta: c.cap_citta,
+        provincia: c.provincia,
         colli: Math.max(1, Math.min(99, Number(b.colli) || 1)),
         ddt,
         peso: pesoValido(b.peso),
@@ -1376,6 +1457,7 @@ const server = http.createServer(async (req, res) => {
           destinatario: c.ragione_sociale,
           indirizzo: c.indirizzo,
           cap_citta: c.cap_citta,
+          provincia: c.provincia,
           colli: Math.max(1, Math.min(99, Number(b.colli) || 1)),
           ddt,
           peso: pesoValido(b.peso),
