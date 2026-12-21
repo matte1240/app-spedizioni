@@ -143,6 +143,9 @@ input[type='date'].input::-webkit-calendar-picker-indicator:hover {
 .foglio-4 { display: grid; grid-template-columns: 105mm 105mm; grid-template-rows: 148.5mm 148.5mm; }
 .foglio-4 .slot { --scala: 0.56; }
 .foglio-4 .slot:nth-child(odd) { border-right: 1px dashed rgba(23, 24, 31, 0.35); }
+/* Etichettatrice: un modulo da 4 × 4 pollici (101,6 mm) per pagina, senza linee di taglio. */
+.foglio-1 { width: 101.6mm; height: 101.6mm; page: termica; }
+.foglio-1 .slot { --scala: 0.6; height: 101.6mm; border: 0; }
 
 .label-head {
   display: flex; align-items: flex-start; justify-content: space-between; gap: calc(8mm * var(--scala));
@@ -418,6 +421,8 @@ input[type='date'].input::-webkit-calendar-picker-indicator:hover {
 
 @media print {
   @page { size: A4; margin: 0; }
+  /* I moduli dell'etichettatrice hanno la loro pagina: 4 × 4 pollici, senza margini. */
+  @page termica { size: 101.6mm 101.6mm; margin: 0; }
 
   html, body, .app, #view {
     background: #ffffff !important;
@@ -450,6 +455,7 @@ input[type='date'].input::-webkit-calendar-picker-indicator:hover {
     overflow: hidden;
     break-after: page;
   }
+  .foglio-1 { height: 101.5mm; }
   .bordero-sheet { height: auto; min-height: 296.9mm; }
   /* Senza questo l'ultimo foglio si porta dietro una pagina vuota. */
   .print-area .sheet:last-child { break-after: auto; }

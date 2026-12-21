@@ -179,7 +179,7 @@
       storico: db.spedizioni.slice(0, 200),
       bordero: elencoBordero(),
       giornate: giornate(),
-      formato: db.formato === 4 ? 4 : 2,
+      formato: [2, 4, 1].includes(db.formato) ? db.formato : 2,
       prossimoCodice: prossimoCodice(),
       oggi: giornoLocale(new Date().toISOString()),
     };
@@ -398,7 +398,7 @@
 
     if (rotta === "/api/formato") {
       const n = Number(corpo.formato);
-      if (n !== 2 && n !== 4) throw new Error("formato non previsto");
+      if (![2, 4, 1].includes(n)) throw new Error("formato non previsto");
       db.formato = n;
       salva();
       return { formato: n };

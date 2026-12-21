@@ -277,6 +277,11 @@ L'etichetta rimpicciolisce in proporzione; la scelta resta memorizzata sul serve
 tutte le postazioni finché non si cambiano i fogli adesivi. Le stesse 11 etichette stanno in 6 fogli
 a due per foglio e in 3 a quattro per foglio.
 
+Il terzo formato, **Etichettatrice 4×4″**, è per le stampanti di etichette con moduli da 4 × 4 pollici
+(101,6 × 101,6 mm): un'etichetta per pagina, una pagina per collo, senza A4. Nella finestra di stampa
+scegli l'etichettatrice e, nelle sue preferenze, il formato carta 4 × 4″ (101,6 × 101,6 mm), scala 100%
+e margini «Nessuno».
+
 ## Numerazione
 
 `SI-<anno>-<progressivo>` per le spedizioni, `BO-<anno>-<progressivo>` per i borderò e
@@ -367,7 +372,7 @@ altrimenti il server.
 | GET    | `/api/fornitori`  | `?q=` — ricerca per il modulo dei ritiri: fornitori, poi clienti |
 | PUT    | `/api/anagrafica/<id>` | corregge un indirizzo                                     |
 | DELETE | `/api/anagrafica/<id>` | elimina un indirizzo                                      |
-| POST   | `/api/formato`    | `{ formato }` — etichette per foglio A4: 2 o 4                 |
+| POST   | `/api/formato`    | `{ formato }` — 2 o 4 per foglio A4, 1 = etichettatrice 4×4″    |
 | POST   | `/api/spedizioni` | registra la spedizione, salva il destinatario in anagrafica e assegna il codice |
 | PUT    | `/api/spedizioni/<codice>` | corregge una spedizione (409 se è già in un borderò) |
 | GET    | `/api/costi`      | `?vettore=&anno=&mese=` — spedizioni del vettore nel periodo, sue tariffe e gasolio (senza vettore: l'ultimo scelto) |

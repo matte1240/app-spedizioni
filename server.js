@@ -827,7 +827,9 @@ function stato(q, utente) {
     storico: db.prepare(`${RIGA_SPEDIZIONE} ORDER BY id DESC LIMIT 200`).all().map(mappaSpedizione),
     bordero: elencoBordero(),
     giornate: giornate(),
-    formato: Number(getImpostazione.get("formato")?.valore) === 4 ? 4 : 2,
+    formato: [2, 4, 1].includes(Number(getImpostazione.get("formato")?.valore))
+      ? Number(getImpostazione.get("formato").valore)
+      : 2,
     prossimoCodice: prossimoCodice(),
     oggi: giornoLocale(new Date().toISOString()),
     utente: utente ? utentePerId(utente.id) : null,
@@ -1432,7 +1434,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/formato" && req.method === "POST") {
       const { formato } = JSON.parse((await leggiCorpo(req)) || "{}");
       const n = Number(formato);
-      if (n !== 2 && n !== 4) return json(res, 400, { errore: "formato non previsto" });
+      if (![2, 4, 1].includes(n)) return json(res, 400, { errore: "formato non previsto" });
       setImpostazione.run("formato", String(n));
       return json(res, 200, { formato: n });
     }

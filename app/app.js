@@ -20,7 +20,7 @@ const stato = {
   csv: "",
   sediTesto: "",
   vettoriTesto: "",
-  formato: 2, // etichette per foglio A4: 2 (mezzo foglio) o 4 (un quarto)
+  formato: 2, // etichette per pagina: 2 o 4 su foglio A4, oppure 1 su modulo 4×4" (etichettatrice)
   prossimoCodice: "",
   ristampa: null,
   modifica: null, // spedizione dello storico aperta in modifica: { codice }
@@ -142,7 +142,7 @@ function applicaStato(s) {
   stato.storico = s.storico;
   stato.mittente = s.mittente;
   stato.prossimoCodice = s.prossimoCodice;
-  if (s.formato === 2 || s.formato === 4) stato.formato = s.formato;
+  if (FORMATI.includes(s.formato)) stato.formato = s.formato;
   stato.sediTesto = s.sedi.join("\n");
   stato.vettoriTesto = s.vettori.join("\n");
   stato.bordero = s.bordero || [];
@@ -230,7 +230,21 @@ function etichetteDaSpedizioni(righe) {
   return out;
 }
 
-/** Divide le etichette nei fogli A4, secondo il formato scelto (2 o 4 per foglio). */
+/** I formati di stampa: 2 o 4 etichette per foglio A4, oppure 1 per pagina sui moduli
+    da 4 × 4 pollici (101,6 mm) dell'etichettatrice. */
+const FORMATI = [2, 4, 1];
+const NOME_FORMATO = { 2: "2 per foglio", 4: "4 per foglio", 1: "Etichettatrice 4×4″" };
+
+/** L'altezza in mm di una pagina nel formato scelto, per dimensionare l'anteprima. */
+const altezzaPagina = () => (stato.formato === 1 ? 101.6 : 297);
+
+/** «3 fogli A4» oppure, per l'etichettatrice, «3 moduli 4×4″». */
+const testoPagine = (n) =>
+  stato.formato === 1
+    ? `${n} ${n === 1 ? "modulo 4×4″" : "moduli 4×4″"}`
+    : `${n} ${n === 1 ? "foglio A4" : "fogli A4"}`;
+
+/** Divide le etichette nelle pagine, secondo il formato scelto (2 o 4 per foglio A4, 1 per modulo 4×4). */
 function fogli(labels) {
   const per = stato.formato;
   const out = [];
@@ -248,10 +262,9 @@ const htmlFogli = (sheets) =>
 
 /** La scelta del formato, accanto all'anteprima: dipende dai fogli adesivi che si hanno. */
 const htmlChipsFormato = () =>
-  [2, 4]
-    .map(
+  FORMATI.map(
       (n) =>
-        `<button class="chip" type="button" aria-pressed="${n === stato.formato}" data-formato="${n}">${n} per foglio</button>`
+        `<button class="chip" type="button" aria-pressed="${n === stato.formato}" data-formato="${n}">${NOME_FORMATO[n]}</button>`
     )
     .join("");
 
@@ -295,7 +308,7 @@ function codiceCorrente() {
 function htmlAnteprima() {
   const codice = codiceCorrente();
   const sheets = fogli(etichette(codice));
-  const altezza = Math.round(sheets.length * 297 * 3.7795 * 0.55 + (sheets.length - 1) * 18);
+  const altezza = Math.round(sheets.length * altezzaPagina() * 3.7795 * 0.55 + (sheets.length - 1) * 18);
   return `
     <div class="preview-col">
       <div class="preview-head">
@@ -434,9 +447,7 @@ function htmlNuova() {
       </div>
 
       <div class="stack-10">
-        <p class="note text-muted">${stato.colli} ${stato.colli === 1 ? "etichetta" : "etichette"} · ${sheets} ${
-    sheets === 1 ? "foglio A4" : "fogli A4"
-  }${stato.ristampa ? " · ristampa di " + esc(stato.ristampa.codice) : ""}${
+        <p class="note text-muted">${stato.colli} ${stato.colli === 1 ? "etichetta" : "etichette"} · ${testoPagine(sheets)}${stato.ristampa ? " · ristampa di " + esc(stato.ristampa.codice) : ""}${
     d.ragione_sociale.trim() && !stato.ddt.trim() ? " · manca il numero DDT" : ""
   }${d.ragione_sociale.trim() && !pesoOk && !stato.ristampa ? " · manca il peso" : ""}</p>
         ${
@@ -668,11 +679,9 @@ function htmlTestaAnteprima(descrizione) {
 function htmlAnteprimaEtichette(b) {
   const labels = etichetteDaSpedizioni(b.righe);
   const sheets = fogli(labels);
-  const altezza = Math.round(sheets.length * 297 * 3.7795 * 0.55 + (sheets.length - 1) * 18);
+  const altezza = Math.round(sheets.length * altezzaPagina() * 3.7795 * 0.55 + (sheets.length - 1) * 18);
   const descrizione = labels.length
-    ? `${labels.length} ${labels.length === 1 ? "etichetta" : "etichette"} · ${sheets.length} ${
-        sheets.length === 1 ? "foglio A4" : "fogli A4"
-      }`
+    ? `${labels.length} ${labels.length === 1 ? "etichetta" : "etichette"} · ${testoPagine(sheets.length)}`
     : "nessuna spedizione selezionata";
   return `
     <div class="preview-col">
@@ -1789,9 +1798,9 @@ view.addEventListener("click", (e) => {
 
 /* — azioni — */
 
-/** Cambia quante etichette stanno su un foglio A4 e lo ricorda per la prossima volta. */
+/** Cambia il formato di stampa delle etichette e lo ricorda per la prossima volta. */
 async function cambiaFormato(n) {
-  if (n !== 2 && n !== 4) return;
+  if (!FORMATI.includes(n)) return;
   stato.formato = n;
   render();
   try {
@@ -3152,7 +3161,7 @@ async function aggiornaDaRemoto() {
     stato.giornate = s.giornate || [];
     stato.prossimoCodice = s.prossimoCodice;
     stato.totaleClienti = s.totaleClienti;
-    if (s.formato === 2 || s.formato === 4) stato.formato = s.formato;
+    if (FORMATI.includes(s.formato)) stato.formato = s.formato;
     if (s.utenti) stato.utenti = s.utenti;
     // Sedi e vettori: il testo della pagina Anagrafica si aggiorna solo se non lo si sta cambiando.
     if (stato.sediTesto === stato.sedi.join("\n")) stato.sediTesto = s.sedi.join("\n");
