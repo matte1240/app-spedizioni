@@ -68,6 +68,7 @@ const stato = {
   cMese: null, // 1-12 o "tutti"; parte dal mese corrente
   cVettore: "", // vuoto finché il server non propone l'ultimo usato
   cDati: null, // { vettore, spedizioni, anni, tariffe, gasolio } dal server
+  cTipo: "entrambi",
   cFiltro: "tutte", // dettaglio: "tutte" o "controllare"
   cBozza: null, // tariffe in modifica
 };
@@ -2600,6 +2601,17 @@ function htmlKpi(etichetta, valore, nota, classe = "") {
     </div>`;
 }
 
+function dettaglioCosti(spedizioni, ritiri) {
+  const righe = [
+    ...(stato.cTipo === "ritiri" ? [] : spedizioni),
+    ...(stato.cTipo === "spedizioni" ? [] : ritiri.map((r) => ({
+      ...r, ritiro: true, ddt: r.numero, nome: r.fornitore, tariffa: r.netto ? null : r.tariffa,
+    }))),
+  ].sort((a, b) => a.data.localeCompare(b.data));
+  const controllare = righe.filter((r) => r.ritiro ? r.costo == null : daControllare(r));
+  return { righe, controllare, mostrate: stato.cFiltro === "controllare" ? controllare : righe };
+}
+
 function htmlAnalisiCosti() {
   const righe = righeCosti();
   const ritiri = ritiriCosti();
@@ -2610,8 +2622,9 @@ function htmlAnalisiCosti() {
     gasolioPeriodo(),
     ritiri.reduce((n, r) => n + (r.costo || 0), 0)
   );
-  const controllare = righe.filter(daControllare);
-  const mostrate = stato.cFiltro === "controllare" ? controllare : righe;
+  const dettaglio = dettaglioCosti(righe, ritiri);
+  const { mostrate } = dettaglio;
+  const conCosto = mostrate.filter((r) => r.costo != null);
   const nomeMese = stato.cMese === "tutti" ? "" : Costi.MESI[stato.cMese - 1].toLowerCase();
 
   const gasolio = meseSpecifico()
@@ -2652,7 +2665,7 @@ function htmlAnalisiCosti() {
     </div>
 
     ${
-      controllare.length || ritiriSenzaCosto
+      a.daDefinire || a.senzaPeso || ritiriSenzaCosto
         ? `<p class="costi-avviso">${
             a.daDefinire
               ? `${a.daDefinire} ${a.daDefinire === 1 ? "spedizione ha" : "spedizioni hanno"} la zona «DA DEFINIRE» e
@@ -2753,24 +2766,33 @@ function htmlAnalisiCosti() {
 
     <div class="stack-10">
       <div class="row-between">
-        <h6 class="section-label">Dettaglio spedizioni</h6>
+        <h6 class="section-label">Dettaglio spedizioni e ritiri</h6>
+        <div class="chips" role="group" aria-label="Tipo di movimento">
+          <button class="chip" type="button" aria-pressed="${stato.cTipo === "entrambi"}" data-ctipo="entrambi">Entrambi (${righe.length + ritiri.length})</button>
+          <button class="chip" type="button" aria-pressed="${stato.cTipo === "spedizioni"}" data-ctipo="spedizioni">Spedizioni (${righe.length})</button>
+          <button class="chip" type="button" aria-pressed="${stato.cTipo === "ritiri"}" data-ctipo="ritiri">Ritiri (${ritiri.length})</button>
+        </div>
+      </div>
+      <div class="row-between">
+        <span class="note">Subtotale senza gasolio · ${euro(conCosto.reduce((tot, r) => tot + r.costo, 0))}
+          ${conCosto.length < mostrate.length ? `(${mostrate.length - conCosto.length} senza costo)` : ""}</span>
         <div class="chips">
-          <button class="chip" type="button" aria-pressed="${stato.cFiltro === "tutte"}" data-cfiltro="tutte">Tutte (${righe.length})</button>
-          <button class="chip" type="button" aria-pressed="${stato.cFiltro === "controllare"}" data-cfiltro="controllare">Da controllare (${controllare.length})</button>
+          <button class="chip" type="button" aria-pressed="${stato.cFiltro === "tutte"}" data-cfiltro="tutte">Tutte le righe (${dettaglio.righe.length})</button>
+          <button class="chip" type="button" aria-pressed="${stato.cFiltro === "controllare"}" data-cfiltro="controllare">Da controllare (${dettaglio.controllare.length})</button>
         </div>
       </div>
       ${
         mostrate.length
           ? `<div class="costi-dettaglio">
         <table class="table costi-table">
-          <thead><tr><th>Data</th><th>DDT</th><th>Destinatario</th><th>Località</th><th>Prov.</th><th>Zona</th><th class="cell-right">Peso</th><th>Fascia</th><th class="cell-right">Tariffa</th><th class="cell-right">Costo</th><th class="cell-right">Costo fattura</th><th class="cell-right">Scost.</th></tr></thead>
+          <thead><tr><th>Data</th><th>Tipo</th><th>DDT / N. ritiro</th><th>Destinatario / Fornitore</th><th>Località</th><th>Prov.</th><th>Zona</th><th class="cell-right">Peso</th><th>Fascia</th><th class="cell-right">Tariffa</th><th class="cell-right">Costo</th><th class="cell-right">Costo fattura</th><th class="cell-right">Scost.</th></tr></thead>
           <tbody>${mostrate.map(htmlRigaCosto).join("")}</tbody>
         </table>
       </div>`
           : `<p class="empty-state text-muted">${
               stato.cFiltro === "controllare"
                 ? "Niente da controllare."
-                : "Nessuna spedizione di " + esc(stato.cDati.vettore) + " nel periodo."
+                : "Nessun movimento per i filtri selezionati."
             }</p>`
       }
       <p class="note text-muted">La provincia si ricava dalla sigla in fondo alla località (…-PN); se manca, dal CAP.
@@ -2781,11 +2803,28 @@ function htmlAnalisiCosti() {
 }
 
 function htmlRigaCosto(r) {
+  if (r.ritiro) {
+    return `<tr${r.costo == null ? ' class="riga-avviso"' : ""}>
+      <td class="num text-muted">${esc(dataItaliana(r.data))}</td>
+      <td>Ritiro</td>
+      <td class="num">${esc(r.ddt)}</td>
+      <td>${esc(r.nome)}</td>
+      <td class="text-muted">${esc(r.capCitta)}</td>
+      <td>${esc(r.provincia || "—")}</td>
+      <td>${esc(r.zona)}</td>
+      <td class="num cell-right">${r.pesoMancante ? "—" : kgTesto(r.peso)}</td>
+      <td class="text-muted">${r.netto ? "—" : esc(r.fasciaNome)}</td>
+      <td class="cell-right text-muted">${r.netto ? "Prezzo netto" : euro(r.tariffa)}</td>
+      <td class="num cell-right">${euro(r.costo)}</td>
+      <td class="cell-right">—</td><td class="cell-right">—</td>
+    </tr>`;
+  }
   const id = r.codice.replace(/[^A-Za-z0-9-]/g, "_");
   const scost = r.scostamento;
   return `
     <tr${r.zona === Costi.DA_DEFINIRE ? ` class="riga-avviso"` : ""}>
       <td class="num text-muted">${esc(r.data ? dataItaliana(r.data) : "—")}</td>
+      <td>Spedizione</td>
       <td class="num" title="${esc(r.codice)}">${esc(r.ddt || "—")}</td>
       <td>${esc(r.nome)}</td>
       <td class="text-muted">${esc(r.capCitta)}</td>
@@ -2902,14 +2941,8 @@ async function scegliVettoreCosti(vettore) {
 }
 
 function esportaCostiCsv() {
-  // In fondo i ritiri, riconoscibili dal numero RI-… e dalla ragione sociale.
-  const ritiri = ritiriCosti().map((r) => ({
-    ...r,
-    ddt: r.numero,
-    nome: "Ritiro · " + r.fornitore,
-    tariffa: r.netto ? null : r.tariffa,
-  }));
-  const testo = Costi.csv(righeCosti().concat(ritiri));
+  const { mostrate } = dettaglioCosti(righeCosti(), ritiriCosti());
+  const testo = Costi.csv(mostrate.map((r) => r.ritiro ? { ...r, nome: "Ritiro · " + r.nome } : r));
   const vettore = String(stato.cDati.vettore).replace(/[^A-Za-z0-9]+/g, "-");
   const nome = `costi-${vettore}-${stato.cAnno}-${stato.cMese === "tutti" ? "tutti" : due(stato.cMese)}.csv`;
   const url = URL.createObjectURL(new Blob([testo], { type: "text/csv;charset=utf-8" }));
@@ -2991,6 +3024,11 @@ view.addEventListener("click", (e) => {
   }
   const vettore = t.closest("[data-cvettore]");
   if (vettore) return scegliVettoreCosti(vettore.dataset.cvettore);
+  const tipo = t.closest("[data-ctipo]");
+  if (tipo) {
+    stato.cTipo = tipo.dataset.ctipo;
+    return render();
+  }
   const filtro = t.closest("[data-cfiltro]");
   if (filtro) {
     stato.cFiltro = filtro.dataset.cfiltro;
